@@ -1,7 +1,7 @@
 # STATE — live project status
 
 > **Update this file at the end of every working session.** It is the first thing the next session reads.
-> Last updated: **2026-10-14** · Last nightly: — · Last weekly: — · Phase: **F2 — the walking skeleton, in flight** · Code written: **~21 000 lines of Rust over 19 members**; the test count is what `cargo test --workspace` reports, which is the one place it cannot go stale. F0 and F1 are closed on their gates
+> Last updated: **2026-12-22** · Last nightly: — · Last weekly: — · Phase: **F2 — the walking skeleton, in flight** · Code written: **~21 000 lines of Rust over 19 members**; the test count is what `cargo test --workspace` reports, which is the one place it cannot go stale. F0 and F1 are closed on their gates
 
 ## Where we are
 
@@ -334,6 +334,16 @@ unattributed action is visible, while a wrongly attributed one is not."*
 
 **Still the owner's**, and it is now one narrow question: whether `F0.ASSET.02` may be a fixture that
 states an ambiguous fraction rather than explaining every action.
+
+**Re-planned from today's tree (2026-12-22): [`docs/20`](../20_plan_traza_de_referencia.md).** That
+question is its point 1, and it is no longer the only thing between here and the recording. Two
+silent failures were found against the source: a daemon run under `sudo` takes uid 0 as its owner,
+so the user's `aisme run` is refused and `aisme declare` drops every declaration with exit 0
+(point 4); and the host kernel is 7.2.15 while ADR-10 verified the tracepoint offsets on 7.1.5
+(point 3). Three more need the owner: ADR-10 does not cover the `sys_exit_openat` program the
+recording would now load (point 2), `aisme run` always applies Landlock, so "observe-only" is not
+what it does (point 5), and one fixture cannot be both the CPU gate's and the correlation gate's
+input (point 6).
 
 **Nothing else is blocked.** `F2.WS.01`'s verifier clause was the open one and is now closed: `vm run --with-dist` stages the product's own loader into the guest, and the kernel answered — `ACCEPTED` on 6.8, `REFUSED` on 5.4 naming `BPF_MAP_TYPE_RINGBUF`. The two items below were blockers, are not now, and keep their reasoning because both recur.
 

@@ -80,7 +80,8 @@ fn a_steady_state_tick_allocates_nothing() {
                 pad0: 0,
                 path_len: 0,
                 path: [0; 200],
-                reserved: [0; 20],
+                errno: 0,
+                reserved: [0; 16],
             };
             // A handful of distinct paths, so the interner both stores and
             // hits — a loop that only ever hit its cache would not measure

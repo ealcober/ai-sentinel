@@ -94,8 +94,12 @@ pub struct FilePayload {
     pub path_len: u16,
     /// The path, bounded and possibly truncated.
     pub path: [u8; 200],
+    /// The open's errno, positive, when the event records a failure
+    /// (`FLAG_INFERRED_FROM_EXIT`); zero otherwise. The first field to consume
+    /// the tail, so every offset before it is where it was.
+    pub errno: u32,
     /// Append-only tail; new fields consume it.
-    pub reserved: [u8; 20],
+    pub reserved: [u8; 16],
 }
 
 /// Network activity (`Range::Network`). Annex A.1 `Socket`.
@@ -393,6 +397,9 @@ const _: () = {
     assert!(size_of::<DetectionPayload>() == PAYLOAD_SIZE);
     assert!(size_of::<ForensicPayload>() == PAYLOAD_SIZE);
     assert!(size_of::<EventPayload>() == PAYLOAD_SIZE);
+    // `errno` consumed the start of the tail and moved nothing before it.
+    assert!(core::mem::offset_of!(FilePayload, path) == 36);
+    assert!(core::mem::offset_of!(FilePayload, errno) == 236);
     assert!(align_of::<EventPayload>() == 8);
 };
 
@@ -450,7 +457,8 @@ mod tests {
             pad0: 0,
             path_len: 8,
             path: [0; 200],
-            reserved: [0; 20],
+            errno: 0,
+            reserved: [0; 16],
         };
         file.path[..8].copy_from_slice(b"/etc/foo");
         payload.file = file;

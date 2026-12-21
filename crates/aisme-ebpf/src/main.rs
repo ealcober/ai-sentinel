@@ -17,22 +17,42 @@
 // the first real program: one tracepoint. The full probe set is F3.
 
 use aya_ebpf::helpers::{
-    bpf_get_current_pid_tgid, bpf_get_current_uid_gid, bpf_ktime_get_boot_ns,
-    bpf_probe_read_user_str_bytes,
+    bpf_get_current_cgroup_id, bpf_get_current_pid_tgid, bpf_get_current_uid_gid,
+    bpf_ktime_get_boot_ns, bpf_probe_read_user_str_bytes,
 };
 use aya_ebpf::macros::{map, tracepoint};
 use aya_ebpf::maps::{Array, HashMap, LpmTrie, PerCpuArray, RingBuf};
 use aya_ebpf::programs::TracePointContext;
-use aisme_ebpf_common::{EventKind, Outcome, RawEvent, FLAG_PATH_UNRESOLVED, FLAG_TRUNCATED};
+use aisme_ebpf_common::{
+    EventKind, Outcome, RawEvent, FLAG_INFERRED_FROM_EXIT, FLAG_PATH_UNRESOLVED, FLAG_TRUNCATED,
+};
 
-/// Sessions to observe: `tgid` → `session_id`, written by `aisme run` when it
-/// opens a session (§3.3 step 1).
+/// Sessions to observe: session cgroup id → `session_id`, written by the
+/// **daemon** when `aisme run` registers a session, before the registration is
+/// answered and so before the session's command exists (§3.3 step 1,
+/// `docs/19` point 2). `aisme run` is unprivileged and cannot write a BPF map.
 ///
 /// Filtering here rather than in user space is the whole point: the non-session
 /// overhead of §2.22 is one hash lookup per `openat`, against a firehose that
 /// would otherwise cross the ring boundary to be discarded.
+///
+/// Keyed by **cgroup**, not `tgid`: every descendant inherits the session's
+/// cgroup, so the grandchild in `sh -c 'rm …'` is covered by the same lookup,
+/// and a cgroup id is not recycled the way a pid is.
 #[map]
-static AISME_SESSIONS: HashMap<u32, u64> = HashMap::with_max_entries(1024, 0);
+static AISME_SESSIONS: HashMap<u64, u64> = HashMap::with_max_entries(1024, 0);
+
+/// Opens in flight: `pid_tgid` → the `filename` pointer the enter program saw.
+///
+/// The exit tracepoint carries the return value and not the arguments, so the
+/// enter program leaves the pointer here and the exit program takes it back —
+/// the join is in the kernel, and one record carries both the path and the
+/// errno (`docs/19` point 3). Only session opens are stashed. The exit program
+/// deletes its entry; one whose exit never ran is overwritten by that thread's
+/// next open, so the map cannot grow past its bound, and a full map is a
+/// skipped stash counted in `AISME_DROPS`.
+#[map]
+static AISME_INFLIGHT: HashMap<u64, u64> = HashMap::with_max_entries(4096, 0);
 
 /// The event ring. 256 KiB holds 819 events of [`RAW_EVENT_SIZE`]; the loader
 /// may coerce the size, and the kernel requires a power-of-two multiple of the
@@ -97,6 +117,17 @@ const OPENAT_FILENAME_OFFSET: usize = 24;
 const OPENAT_FLAGS_OFFSET: usize = 32;
 /// `mode`, by the same layout.
 const OPENAT_MODE_OFFSET: usize = 40;
+/// `ret` in the `sys_exit_openat` record: `common_*` (8) and `__syscall_nr`
+/// (4, padded to 8), then the return value. Verified in the guest against that
+/// event's own format file, like the three above.
+const OPENAT_EXIT_RET_OFFSET: usize = 16;
+
+/// The two errnos that mean *refused*. `ENOENT` is the common failure of
+/// `openat` — every `PATH` lookup — and is not a denial; recording it would
+/// bury the record this program exists for.
+const EPERM: i64 = 1;
+/// See [`EPERM`].
+const EACCES: i64 = 13;
 
 /// `sys_enter_openat` — the one probe `F0.VER.03` justified: glibc issues
 /// `openat` for `open()` and never `openat2`, so this is what sees `cat` and
@@ -116,10 +147,7 @@ fn observe_openat(ctx: &TracePointContext) -> Result<(), i32> {
     let pid = pid_tgid as u32;
 
     // Not a session: the cheapest possible exit, before any reserve.
-    // SAFETY: `get` on a BPF hash map is unsafe only because the returned
-    // reference borrows map memory that another CPU may update; it is read
-    // here and copied out immediately.
-    let Some(session_id) = (unsafe { AISME_SESSIONS.get(&tgid) }).copied() else {
+    let Some(session_id) = session_of_current() else {
         return Ok(());
     };
 
@@ -131,6 +159,12 @@ fn observe_openat(ctx: &TracePointContext) -> Result<(), i32> {
     let flags: u64 = unsafe { ctx.read_at(OPENAT_FLAGS_OFFSET) }?;
     // SAFETY: as above.
     let mode: u64 = unsafe { ctx.read_at(OPENAT_MODE_OFFSET) }?;
+
+    // For the exit program. A failed insert is a full map, and the open still
+    // gets its enter record: what is lost is only the chance to see its errno.
+    if AISME_INFLIGHT.insert(pid_tgid, filename as u64, 0).is_err() {
+        bump_drops();
+    }
 
     let Some(mut slot) = AISME_EVENTS.reserve::<RawEvent>(0) else {
         bump_drops();
@@ -195,6 +229,99 @@ fn observe_openat(ctx: &TracePointContext) -> Result<(), i32> {
             // says exactly that much and no more.
             file.path_len = 0;
         }
+    }
+
+    slot.submit(0);
+    Ok(())
+}
+
+/// The session the current task belongs to, by its cgroup.
+fn session_of_current() -> Option<u64> {
+    // SAFETY: a helper with no arguments and no pointers.
+    let cgroup = unsafe { bpf_get_current_cgroup_id() };
+    // SAFETY: `get` on a BPF hash map is unsafe only because the returned
+    // reference borrows map memory that another CPU may update; it is read
+    // here and copied out immediately.
+    unsafe { AISME_SESSIONS.get(&cgroup) }.copied()
+}
+
+/// `sys_exit_openat` — the record of a denial nobody was notified about
+/// (`F2.WS.11` half B).
+///
+/// A Landlock deny happens in the kernel and wakes no supervisor, which is the
+/// point of it; the only trace it leaves is the errno the caller gets. This
+/// program reads that errno and, for `EACCES` and `EPERM` only, emits a
+/// `FileOpen` with `outcome = Denied` and [`FLAG_INFERRED_FROM_EXIT`]. It does
+/// not say who denied: a file mode refuses an open the same way, and the record
+/// claims the fact and never the denier.
+///
+/// Always returns 0, like the enter program: it observes.
+#[tracepoint]
+pub fn sys_exit_openat(ctx: TracePointContext) -> u32 {
+    let _ = record_denial(&ctx);
+    0
+}
+
+fn record_denial(ctx: &TracePointContext) -> Result<(), i32> {
+    let pid_tgid = bpf_get_current_pid_tgid();
+    // No stash: not a session open, or the stash was full. Either way there is
+    // no path to report, and the cheapest exit is here.
+    // SAFETY: as in `session_of_current`.
+    let Some(filename) = (unsafe { AISME_INFLIGHT.get(&pid_tgid) }).copied() else {
+        return Ok(());
+    };
+    let _ = AISME_INFLIGHT.remove(&pid_tgid);
+
+    // SAFETY: a fixed offset inside the record the kernel handed this program,
+    // checked in the guest against the format file.
+    let ret: i64 = unsafe { ctx.read_at(OPENAT_EXIT_RET_OFFSET) }?;
+    if ret != -EACCES && ret != -EPERM {
+        return Ok(());
+    }
+    let Some(session_id) = session_of_current() else {
+        return Ok(());
+    };
+
+    let Some(mut slot) = AISME_EVENTS.reserve::<RawEvent>(0) else {
+        bump_drops();
+        return Ok(());
+    };
+    // Written whole from ZERO first, as the enter program does, so no stale
+    // byte of the ring reaches user space.
+    let event: &mut RawEvent = slot.write(RawEvent::ZERO);
+    // SAFETY: as in `observe_openat`.
+    event.ts_ns = unsafe { bpf_ktime_get_boot_ns() };
+    event.seq = next_seq();
+    event.session_id = session_id;
+    event.pid = pid_tgid as u32;
+    event.tgid = (pid_tgid >> 32) as u32;
+    event.uid = bpf_get_current_uid_gid() as u32;
+    event.kind = EventKind::FileOpen.into();
+    event.outcome = Outcome::Denied.into();
+    // The path is read **again** from the caller's memory, at exit, and can
+    // have changed since the enter program saw it: it is the caller's string,
+    // exactly as unresolved as the enter record's (`I-28`).
+    event.flags = FLAG_PATH_UNRESOLVED | FLAG_INFERRED_FROM_EXIT;
+
+    // SAFETY: as in `observe_openat` — `kind` says File, so `.file` is the
+    // member that means something.
+    let file = unsafe { &mut event.payload.file };
+    file.errno = (-ret) as u32;
+    let read = {
+        let dest = &mut file.path;
+        // SAFETY: the pointer the enter program stashed for this same thread
+        // and syscall, read by a helper that faults safely on a bad address.
+        unsafe { bpf_probe_read_user_str_bytes(filename as *const u8, dest) }.map(<[u8]>::len)
+    };
+    match read {
+        Ok(len) => {
+            file.path_len = len as u16;
+            if len + 1 >= file.path.len() {
+                event.flags |= FLAG_TRUNCATED;
+            }
+        }
+        // The denial is real whether or not its path could be read back.
+        Err(_) => file.path_len = 0,
     }
 
     slot.submit(0);

@@ -18,6 +18,8 @@ Landlock gives in-kernel, inherited, monotonic path deny with no reboot and no B
 
 **Apply it before the seccomp filter, not after.** `landlock_add_rule` needs an `O_PATH` descriptor per allowed directory, so a ruleset built under a filter that traps `openat` sends the session's own setup to the supervisor — which `I-28` then requires it to refuse. The filter is irreversible; everything that can still fail belongs above it.
 
+**A Landlock denial is recorded by inference, and the record never names the denier.** It wakes no supervisor — that is the property — so its only trace is the errno the caller gets. `sys_exit_openat` records `EACCES`/`EPERM` opens of a session with `FLAG_INFERRED_FROM_EXIT`, and a file mode refuses an open the same way, so which component denied is correlation's question (`F5`), not the sensor's. And `seccomp_unotify` fires **before** the LSM hook: under `--trap-openat` a write-mode open is the filter's refusal and Landlock never decides, which is why `F2.WS.11`'s comparison runs on an operation the filter does not trap (`docs/19`).
+
 **Source:** §2.2.1, and `F2.WS.11` measured 2026-09-15
 
 Related: [[cgroup-connect-l2-net-deny]], [[wsl2-capabilities]]

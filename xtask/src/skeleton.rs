@@ -281,7 +281,8 @@ fn write_trace(path: &Path) -> std::io::Result<()> {
             pad0: 0,
             path_len: 0,
             path: [0; 200],
-            reserved: [0; 20],
+            errno: 0,
+            reserved: [0; 16],
         };
         payload.path_len = u16::try_from(asked.len()).unwrap_or(0);
         payload.path[..asked.len()].copy_from_slice(asked.as_bytes());

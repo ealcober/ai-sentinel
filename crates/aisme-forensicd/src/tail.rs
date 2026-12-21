@@ -142,6 +142,28 @@ pub fn render(event: &RawEvent) -> String {
         // `write!` into the buffer rather than `push_str(&format!(…))`: one
         // allocation instead of two on a line printed once per record.
         let _ = write!(line, " path={}", String::from_utf8_lossy(&file.path[..len]));
+        if file.errno != 0 {
+            let _ = write!(line, " errno={}", file.errno);
+        }
+    }
+    // Only when it says something: an observed open is the common case, and
+    // printing `outcome=Observed` on every line would bury the ones that differ.
+    {
+        use std::fmt::Write as _;
+        match event.outcome.decode() {
+            Ok(aisme_ebpf_common::Outcome::Observed) => {}
+            Ok(outcome) => {
+                let _ = write!(line, " outcome={outcome:?}");
+            }
+            Err(unknown) => {
+                let _ = write!(line, " outcome=unknown:{}", unknown.0 .0);
+            }
+        }
+    }
+    // Inferred, never observed: the line must not read as though a component
+    // reported the decision (`docs/19` point 3).
+    if event.inferred_from_exit() {
+        line.push_str(" inferred");
     }
     if event.truncated() {
         line.push_str(" truncated");
@@ -286,5 +308,29 @@ mod tests {
         assert!(line.contains("seq=7"), "{line}");
         assert!(line.contains("tgid=42"), "{line}");
         assert!(line.contains("FileOpen"), "{line}");
+        // An observed open says nothing about outcome or inference.
+        assert!(
+            !line.contains("outcome") && !line.contains("inferred"),
+            "{line}"
+        );
+    }
+
+    /// What the exit program writes for a denial, through the production
+    /// formatter: the guest line greps for exactly these words.
+    #[test]
+    fn an_inferred_denial_says_it_was_inferred_and_carries_its_errno() {
+        let mut event = RawEvent::ZERO;
+        event.kind = EventKind::FileOpen.code();
+        event.outcome = aisme_ebpf_common::Outcome::Denied.into();
+        event.flags =
+            aisme_ebpf_common::FLAG_PATH_UNRESOLVED | aisme_ebpf_common::FLAG_INFERRED_FROM_EXIT;
+        let (path, len) = event.file_path_mut().expect("File range");
+        path[..12].copy_from_slice(b"/tmp/outside");
+        *len = 12;
+        // A write into a union member is safe; only reading one is not.
+        event.payload.file.errno = 13;
+        let line = render(&event);
+        assert!(line.contains("path=/tmp/outside errno=13"), "{line}");
+        assert!(line.contains("outcome=Denied inferred"), "{line}");
     }
 }

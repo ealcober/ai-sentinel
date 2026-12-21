@@ -32,6 +32,20 @@ pub const FLAG_TRUNCATED: u8 = 1 << 0;
 /// carrying this bit (memory `seccomp-unotify-toctou`, `I-28`).
 pub const FLAG_PATH_UNRESOLVED: u8 = 1 << 1;
 
+/// `flags` bit: the outcome was **inferred** from a syscall's return value, not
+/// observed from the component that decided it (`F2.WS.11`, `docs/19` point 3).
+///
+/// Set by the `sys_exit_openat` program on an open that failed with `EACCES` or
+/// `EPERM`. A Landlock denial wakes nobody — that is the property — so the only
+/// trace of it is the errno at exit, and the errno does not say who denied: a
+/// file mode refuses an open the same way. The record therefore claims the fact
+/// and never the denier.
+///
+/// Distinct from [`FLAG_PATH_UNRESOLVED`] and never merged with it: that one
+/// says *we did not resolve this path*, this one says *we did not observe this
+/// decision*. They are different admissions, and an event can carry both.
+pub const FLAG_INFERRED_FROM_EXIT: u8 = 1 << 2;
+
 /// An outcome as it travels on the wire: the bare `u8`. See [`KindCode`] for
 /// why the wire carries a code rather than the enum.
 #[repr(transparent)]
@@ -221,6 +235,13 @@ impl RawEvent {
         self.flags & FLAG_PATH_UNRESOLVED != 0
     }
 
+    /// Whether `flags` carries [`FLAG_INFERRED_FROM_EXIT`] — the outcome was
+    /// read off a return value, not observed from whoever decided it.
+    #[must_use]
+    pub const fn inferred_from_exit(&self) -> bool {
+        self.flags & FLAG_INFERRED_FROM_EXIT != 0
+    }
+
     /// The event's bytes, as the ring buffer and the WAL carry them.
     ///
     /// The conversion lives here, in L0, because it is layout work and L0 is
@@ -375,6 +396,29 @@ mod tests {
         // both, and reading either must not clear the other.
         event.flags &= !FLAG_TRUNCATED;
         assert!(event.path_unresolved());
+    }
+
+    /// Bit 2 is its own admission. The exit program sets it beside
+    /// `FLAG_PATH_UNRESOLVED` — the path it reads at exit is the caller's
+    /// memory again — and neither reading may clear or imply the other.
+    #[test]
+    fn inferred_from_exit_is_a_third_independent_bit() {
+        assert_eq!(FLAG_INFERRED_FROM_EXIT, 4);
+        assert_eq!(
+            FLAG_INFERRED_FROM_EXIT & (FLAG_TRUNCATED | FLAG_PATH_UNRESOLVED),
+            0
+        );
+
+        let mut event = RawEvent::ZERO;
+        assert!(!event.inferred_from_exit());
+        event.flags = FLAG_PATH_UNRESOLVED | FLAG_INFERRED_FROM_EXIT;
+        assert!(event.inferred_from_exit() && event.path_unresolved());
+        assert!(!event.truncated());
+        event.flags &= !FLAG_PATH_UNRESOLVED;
+        assert!(
+            event.inferred_from_exit(),
+            "resolving the path is not observing the decision"
+        );
     }
 
     #[test]

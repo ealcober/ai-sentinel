@@ -470,7 +470,8 @@ mod tests {
             pad0: 0,
             path_len: 9,
             path: [0; 200],
-            reserved: [0; 20],
+            errno: 0,
+            reserved: [0; 16],
         };
         path.path[..9].copy_from_slice(b"/etc/pass");
         file.payload.file = path;

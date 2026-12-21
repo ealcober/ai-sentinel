@@ -514,6 +514,11 @@ Open, and the owner's: whether the ambiguous fraction is acceptable in the asset
 
 ## 5. `F2.WS.11` half B — the denial nobody was notified about
 
+> **Read [`docs/19`](19_challenge_ampliacion_sensor_de_sesion.md) first.** Four premises of this
+> point were refuted against the source on 2026-10-14 — the sensor never runs in `--run`, no session
+> is ever watched, the `tgid` key misses descendants, and the plan does not name the flag. The text
+> below is kept as what was believed; `docs/19` is what is implemented.
+
 **Done when:** a denial the filter does not trap is *recorded*, not only enforced.
 
 Half A is measured on the host: `/bin/rm` deleting a file inside the scope and outside it raises

@@ -340,7 +340,32 @@ fn register(
         );
         return Ok(None);
     }
+    if let Some(why) = not_observed(&reply) {
+        eprintln!("aisme run: sensor: this session is not observed — {why}");
+    }
     Ok(Some(socket))
+}
+
+/// Why the daemon's kernel sensor is not watching this session, when it says
+/// so (`docs/19` point 2).
+///
+/// `None` for a daemon with no sensor — an absent capability, and saying
+/// nothing beats claiming the session is unobserved when nothing was offered —
+/// and for one that watched it. The session runs either way: being observed is
+/// recording, and enforcement does not depend on it.
+fn not_observed(reply: &str) -> Option<String> {
+    let value = aisme_proto::json::parse(reply.trim()).ok()?;
+    let result = value.get("result")?;
+    match result.get("observed") {
+        Some(aisme_proto::json::Value::Bool(false)) => Some(
+            result
+                .get("sensor")
+                .and_then(aisme_proto::json::Value::as_str)
+                .unwrap_or("the daemon gave no reason")
+                .to_owned(),
+        ),
+        _ => None,
+    }
 }
 
 /// Ask the daemon what the policy says about one held open.
@@ -554,7 +579,7 @@ fn supervise(listener: &std::os::fd::OwnedFd, socket: &std::os::unix::net::UnixS
 // A panic is the failure report in a test; the command's code stays denied.
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::{parse, session_id, v2_path_of};
+    use super::{not_observed, parse, session_id, v2_path_of};
     use std::path::PathBuf;
 
     fn argv(parts: &[&str]) -> Vec<String> {
@@ -652,6 +677,18 @@ mod tests {
         // A flag after `--` belongs to the command, not to us.
         let i = parse(&argv(&["--", "ls", "--scope"])).unwrap();
         assert_eq!(i.command, argv(&["ls", "--scope"]));
+    }
+
+    /// The daemon's three answers about the sensor: watched, not watched with
+    /// a reason, and no sensor at all — which must not read as unobserved.
+    #[test]
+    fn an_unobserved_session_is_reported_and_an_absent_sensor_is_not() {
+        let ok = r#"{"jsonrpc":"2.0","id":1,"result":{"outcome":"accepted","observed":true}}"#;
+        assert_eq!(not_observed(ok), None);
+        let absent = r#"{"jsonrpc":"2.0","id":1,"result":{"outcome":"accepted"}}"#;
+        assert_eq!(not_observed(absent), None);
+        let refused = r#"{"jsonrpc":"2.0","id":1,"result":{"outcome":"accepted","observed":false,"sensor":"full"}}"#;
+        assert_eq!(not_observed(refused).as_deref(), Some("full"));
     }
 
     #[test]

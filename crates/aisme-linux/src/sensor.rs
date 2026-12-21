@@ -2,7 +2,7 @@
 //! `BpfSensor` — one tracepoint, one real ring buffer (`F2.WS.01`).
 //!
 //! The Linux end of [`Sensor`]. It loads the object `cargo xtask build-ebpf`
-//! produces, attaches `syscalls/sys_enter_openat`, and drains
+//! produces, attaches `syscalls/sys_enter_openat` and `sys_exit_openat`, and drains
 //! `BPF_MAP_TYPE_RINGBUF` into the caller's batch without allocating.
 //!
 //! **It does not fall back to a perf buffer.** Annex D.1 records the fallback
@@ -21,15 +21,23 @@ use aya::maps::{HashMap as BpfHashMap, MapData, RingBuf};
 use aya::programs::TracePoint;
 use aya::{Ebpf, EbpfLoader};
 
-/// The trace-event category and name the program attaches to. `F0.VER.03`
+/// The programs, and the trace events they attach to. `F0.VER.03`
 /// settled the choice by disassembly: glibc issues `openat` for `open()` and
 /// never `openat2`, so this is the one probe that sees `cat` and `sh`.
-const TRACEPOINT: (&str, &str) = ("syscalls", "sys_enter_openat");
-/// The program's symbol in the object, which is also its name to `aya`.
-const PROGRAM: &str = "sys_enter_openat";
+///
+/// The exit program is `F2.WS.11` half B: it records the opens that failed with
+/// `EACCES` or `EPERM`, which is how a denial nobody was notified about is
+/// recorded and not only enforced (`docs/19` point 3).
+///
+/// Each entry is the program's symbol in the object — also its name to `aya` —
+/// and the tracepoint it attaches to.
+const PROGRAMS: [(&str, (&str, &str)); 2] = [
+    ("sys_enter_openat", ("syscalls", "sys_enter_openat")),
+    ("sys_exit_openat", ("syscalls", "sys_exit_openat")),
+];
 /// Map names, as the BPF object exports them.
 const EVENTS_MAP: &str = "AISME_EVENTS";
-/// Sessions to observe: `tgid` → `session_id`.
+/// Sessions to observe: session cgroup id → `session_id`.
 const SESSIONS_MAP: &str = "AISME_SESSIONS";
 
 /// The object, embedded when `cargo xtask build-ebpf` has produced one.
@@ -92,9 +100,11 @@ pub struct BpfSensor {
 /// What exists once `start` succeeds. `Ebpf` owns the programs and their
 /// links; dropping it detaches, which is what `stop` relies on.
 struct Loaded {
-    /// Kept alive: dropping it closes the links and unloads the programs.
-    ebpf: Ebpf,
+    /// Kept alive and never read again: dropping it closes the links and
+    /// unloads the programs. Its maps were taken out at `start`.
+    _ebpf: Ebpf,
     ring: RingBuf<MapData>,
+    sessions: SessionWatch,
 }
 
 impl BpfSensor {
@@ -116,54 +126,53 @@ impl BpfSensor {
             .map_or_else(|_| "unknown".to_owned(), |s| s.trim().to_owned())
     }
 
-    /// Observe `tgid` as part of `session_id` (§3.3 step 1).
+    /// The handle that adds and removes sessions, once the sensor has started.
     ///
-    /// The filter lives in the kernel because filtering in user space would
-    /// move the whole `openat` firehose across the ring boundary to be
-    /// discarded. `F2.WS.08` calls this when `aisme run` opens a session.
+    /// `None` before `start`: there is no map to write, and a watch queued
+    /// against a sensor that may never attach would report a session observed
+    /// that is not.
+    #[must_use]
+    pub fn sessions(&self) -> Option<SessionWatch> {
+        self.loaded.as_ref().map(|l| l.sessions.clone())
+    }
+}
+
+/// Write access to `AISME_SESSIONS`: session cgroup id → session id.
+///
+/// **A handle and not a method on the sensor**, because the two live on
+/// different threads. The sensor moves into the engine and is polled by the hot
+/// loop; sessions are registered on the control socket's threads. The map is
+/// taken out of the object at `start` and shared here, so neither the engine nor
+/// the frozen `Sensor` trait has to learn that a session exists (`ADR-08`).
+///
+/// The key is the **cgroup**, not the `tgid`: every descendant of a session
+/// inherits its cgroup, so one lookup covers `sh -c 'rm …'`'s grandchild, which
+/// a `tgid` key never saw. And a cgroup id is not recycled the way a pid is.
+#[derive(Clone)]
+pub struct SessionWatch(std::sync::Arc<std::sync::Mutex<BpfHashMap<MapData, u64, u64>>>);
+
+impl SessionWatch {
+    /// Observe every process in the cgroup whose id is `cgroup_id` as part of
+    /// `session_id`.
     ///
     /// # Errors
     ///
-    /// `Invalid` when the sensor has not started, or the map rejects the write.
-    pub fn watch(&mut self, tgid: u32, session_id: u64) -> Result<()> {
-        let loaded = self
-            .loaded
-            .as_mut()
-            .ok_or_else(|| Error::new(ErrorKind::Invalid, "watch before start"))?;
-        let mut sessions: BpfHashMap<&mut MapData, u32, u64> = loaded
-            .ebpf
-            .map_mut(SESSIONS_MAP)
-            .ok_or_else(|| Error::new(ErrorKind::Invalid, "no AISME_SESSIONS map in the object"))
-            .and_then(|m| {
-                BpfHashMap::try_from(m)
-                    .map_err(|e| Error::new(ErrorKind::Invalid, format!("AISME_SESSIONS: {e}")))
-            })?;
-        sessions
-            .insert(tgid, session_id, 0)
-            .map_err(|e| Error::new(ErrorKind::Failed, format!("AISME_SESSIONS insert: {e}")))
+    /// `Failed` when the map refuses the write — full, or the kernel said no.
+    pub fn watch(&self, cgroup_id: u64, session_id: u64) -> Result<()> {
+        let mut map = self
+            .0
+            .lock()
+            .map_err(|_| Error::failed("AISME_SESSIONS: a writer panicked holding it"))?;
+        map.insert(cgroup_id, session_id, 0)
+            .map_err(|e| Error::failed(format!("AISME_SESSIONS insert: {e}")))
     }
 
-    /// Stop observing `tgid`.
-    ///
-    /// # Errors
-    ///
-    /// As [`BpfSensor::watch`]. A tgid that was not watched is not an error:
+    /// Stop observing `cgroup_id`. One that was not watched is not an error:
     /// closing a session twice must be safe.
-    pub fn unwatch(&mut self, tgid: u32) -> Result<()> {
-        let loaded = self
-            .loaded
-            .as_mut()
-            .ok_or_else(|| Error::new(ErrorKind::Invalid, "unwatch before start"))?;
-        let mut sessions: BpfHashMap<&mut MapData, u32, u64> = loaded
-            .ebpf
-            .map_mut(SESSIONS_MAP)
-            .ok_or_else(|| Error::new(ErrorKind::Invalid, "no AISME_SESSIONS map in the object"))
-            .and_then(|m| {
-                BpfHashMap::try_from(m)
-                    .map_err(|e| Error::new(ErrorKind::Invalid, format!("AISME_SESSIONS: {e}")))
-            })?;
-        let _ = sessions.remove(&tgid);
-        Ok(())
+    pub fn unwatch(&self, cgroup_id: u64) {
+        if let Ok(mut map) = self.0.lock() {
+            let _ = map.remove(&cgroup_id);
+        }
     }
 }
 
@@ -236,22 +245,28 @@ impl Sensor for BpfSensor {
             ))
         })?;
 
-        let program: &mut TracePoint = ebpf
-            .program_mut(PROGRAM)
-            .ok_or_else(|| Error::new(ErrorKind::Invalid, format!("no program {PROGRAM}")))?
-            .try_into()
-            .map_err(|e| {
-                Error::new(
-                    ErrorKind::Invalid,
-                    format!("{PROGRAM} is not a tracepoint: {e}"),
-                )
-            })?;
-        program
-            .load()
-            .map_err(|e| Error::failed(format!("verifier rejected {PROGRAM}: {e}")))?;
-        program
-            .attach(TRACEPOINT.0, TRACEPOINT.1)
-            .map_err(|e| Error::failed(format!("attach {}/{}: {e}", TRACEPOINT.0, TRACEPOINT.1)))?;
+        // Both programs or neither. A failure on the second returns before
+        // `loaded` is set, so `ebpf` is dropped and the first detaches with it:
+        // a sensor that records opens but not the denials among them would
+        // report half a picture as a whole one.
+        for (name, (category, event)) in PROGRAMS {
+            let program: &mut TracePoint = ebpf
+                .program_mut(name)
+                .ok_or_else(|| Error::new(ErrorKind::Invalid, format!("no program {name}")))?
+                .try_into()
+                .map_err(|e| {
+                    Error::new(
+                        ErrorKind::Invalid,
+                        format!("{name} is not a tracepoint: {e}"),
+                    )
+                })?;
+            program
+                .load()
+                .map_err(|e| Error::failed(format!("verifier rejected {name}: {e}")))?;
+            program
+                .attach(category, event)
+                .map_err(|e| Error::failed(format!("attach {category}/{event}: {e}")))?;
+        }
 
         let ring = ebpf
             .take_map(EVENTS_MAP)
@@ -261,8 +276,20 @@ impl Sensor for BpfSensor {
                     .map_err(|e| Error::new(ErrorKind::Invalid, format!("{EVENTS_MAP}: {e}")))
             })?;
 
+        let sessions = ebpf
+            .take_map(SESSIONS_MAP)
+            .ok_or_else(|| Error::new(ErrorKind::Invalid, format!("no map {SESSIONS_MAP}")))
+            .and_then(|m| {
+                BpfHashMap::try_from(m)
+                    .map_err(|e| Error::new(ErrorKind::Invalid, format!("{SESSIONS_MAP}: {e}")))
+            })?;
+
         self.detached = None;
-        self.loaded = Some(Loaded { ebpf, ring });
+        self.loaded = Some(Loaded {
+            _ebpf: ebpf,
+            ring,
+            sessions: SessionWatch(std::sync::Arc::new(std::sync::Mutex::new(sessions))),
+        });
         Ok(())
     }
 
@@ -460,9 +487,9 @@ mod tests {
 
     #[test]
     fn watching_before_start_is_refused_rather_than_queued() {
-        let mut sensor = BpfSensor::new();
-        let err = sensor.watch(1234, 99).expect_err("no map exists yet");
-        assert_eq!(err.kind, ErrorKind::Invalid);
+        // No handle exists before `start`, so there is nothing to queue a watch
+        // on: a session cannot be reported observed by a sensor that never ran.
+        assert!(BpfSensor::new().sessions().is_none());
     }
 
     #[test]

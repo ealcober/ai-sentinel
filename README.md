@@ -58,7 +58,7 @@ syscall answered by the supervisor with a validated descriptor at **46.6 µs** p
 in-kernel deny costs **19× less** than the supervised round trip — which is the whole architectural
 argument, in figures. Reproduce with `cargo xtask bench-t0 --syscalls 100000`.
 
-**394 tests pass and the local gate is green** at the time of writing — `cargo test --workspace` and
+**398 tests pass and the local gate is green** at the time of writing — `cargo test --workspace` and
 `cargo xtask gate --level commit`. There is **no hosted CI**: every gate runs on your machine
 (`I-27`), which is a deliberate constraint and not an omission.
 
@@ -134,6 +134,13 @@ export AISME_AGENTD_SOCKET="$XDG_RUNTIME_DIR/aisme.sock"
 It runs until `SIGTERM` or `SIGINT` (`kill %1`, or Ctrl-C in the foreground), and stops between
 ticks, so every event it drained is already fsynced to the WAL. `--ticks N` bounds the run instead,
 which is what the tests and gates use.
+
+Add `--sensor` to load the kernel sensor as well: every file open in each session, and every open
+refused with `EACCES` or `EPERM` — including the ones Landlock denies without telling anybody —
+recorded in the WAL. It needs root, or `CAP_BPF` and `CAP_PERFMON`, and the eBPF object built
+(`cargo xtask build-ebpf`) before the daemon was. Asked for, it either attaches or the daemon refuses
+to start; without it, the WAL holds declarations and supervised opens but no kernel events. A
+refused open is recorded as **inferred** from its errno, and never as a claim about who refused it.
 
 **2. Run the agent under it.** Any agent, unmodified — but give it the directories it keeps its own
 state in, or it cannot save anything:

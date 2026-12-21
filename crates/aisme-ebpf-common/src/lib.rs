@@ -13,8 +13,8 @@ pub mod verdict;
 pub mod version;
 
 pub use event::{
-    Outcome, OutcomeCode, RawEvent, FLAG_PATH_UNRESOLVED, FLAG_TRUNCATED, RAW_EVENT_SIZE,
-    WIRE_VERSION,
+    Outcome, OutcomeCode, RawEvent, FLAG_INFERRED_FROM_EXIT, FLAG_PATH_UNRESOLVED, FLAG_TRUNCATED,
+    RAW_EVENT_SIZE, WIRE_VERSION,
 };
 pub use kind::{EventKind, KindCode, Range};
 pub use payload::{

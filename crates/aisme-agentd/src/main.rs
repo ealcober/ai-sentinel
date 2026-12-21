@@ -48,6 +48,9 @@ struct RunArgs {
     policy: Option<String>,
     /// A recorded trace to replay through `MockSensor` (`F2.WS.10`).
     trace: Option<String>,
+    /// Load the kernel sensor (`--sensor`). Asked for by an operator, never
+    /// inferred: see `platform::requested_sensor`.
+    sensor: bool,
 }
 
 fn parse_run_args(rest: &[String]) -> std::io::Result<RunArgs> {
@@ -55,6 +58,7 @@ fn parse_run_args(rest: &[String]) -> std::io::Result<RunArgs> {
     let mut socket: Option<String> = None;
     let mut policy: Option<String> = None;
     let mut trace: Option<String> = None;
+    let mut sensor = false;
     let mut it = rest.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -88,6 +92,8 @@ fn parse_run_args(rest: &[String]) -> std::io::Result<RunArgs> {
                         .ok_or_else(|| std::io::Error::other("--trace needs a file"))?,
                 );
             }
+            // The kernel sensor, which needs root or CAP_BPF + CAP_PERFMON.
+            "--sensor" => sensor = true,
             other => return Err(std::io::Error::other(format!("unknown argument `{other}`"))),
         }
     }
@@ -96,6 +102,7 @@ fn parse_run_args(rest: &[String]) -> std::io::Result<RunArgs> {
         socket,
         policy,
         trace,
+        sensor,
     })
 }
 
@@ -188,6 +195,23 @@ fn policy_in_force(
     Ok(Some(std::sync::Arc::new(source)))
 }
 
+/// The kernel sensor, when the operator asked for it, joined to `sensors`.
+///
+/// Its failure is the daemon's: it was asked for, so starting without it would
+/// report a machine as observed that is not (`platform::requested_sensor`).
+fn asked_sensor(
+    asked: bool,
+    sensors: &mut Vec<Box<dyn aisme_core::sensor::Sensor>>,
+) -> std::io::Result<Option<std::sync::Arc<platform::SessionSensor>>> {
+    if !asked {
+        return Ok(None);
+    }
+    let (bpf, sessions) = platform::requested_sensor()?;
+    println!("sensor: attached (sys_enter_openat, sys_exit_openat)");
+    sensors.push(bpf);
+    Ok(Some(sessions))
+}
+
 fn run_slice(dir: &std::path::Path, rest: &[String]) -> std::io::Result<()> {
     use aisme_core::detect::DetectorSet;
     use aisme_core::engine::Engine;
@@ -199,6 +223,7 @@ fn run_slice(dir: &std::path::Path, rest: &[String]) -> std::io::Result<()> {
         socket,
         policy: policy_path,
         trace: trace_path,
+        sensor: sensor_asked,
     } = parse_run_args(rest)?;
 
     // The operator's policy, compiled at startup by the same F1 compiler
@@ -216,6 +241,7 @@ fn run_slice(dir: &std::path::Path, rest: &[String]) -> std::io::Result<()> {
 
     let caps = platform::probe();
     let mut sensors: Vec<Box<dyn Sensor>> = platform::sensors(&caps);
+    let session_sensor = asked_sensor(sensor_asked, &mut sensors)?;
     let (declarations, declared) = declare::DeclarationSensor::new();
     sensors.push(Box::new(declarations));
     // The recorded trace joins the same stream, beside whatever the platform
@@ -253,6 +279,9 @@ fn run_slice(dir: &std::path::Path, rest: &[String]) -> std::io::Result<()> {
         // session enforces (`docs/11` point 1, `docs/12`).
         let supervision = std::sync::Arc::new(ipc::Supervision::new(policy.clone()));
         supervision.observing(declared.clone());
+        if let Some(sessions) = &session_sensor {
+            supervision.sensing(sessions.clone());
+        }
         std::thread::spawn(move || {
             if let Err(e) = ipc::serve_feeding_sharing(
                 std::path::Path::new(&path),
@@ -260,7 +289,7 @@ fn run_slice(dir: &std::path::Path, rest: &[String]) -> std::io::Result<()> {
                 declared,
                 &generation,
                 &supervision,
-                |session| {
+                move |session| {
                     // One thread per session and never the hot loop, for the
                     // one thing the daemon still owns about a session's life:
                     // `exec` has no after, so the process that created the
@@ -268,8 +297,9 @@ fn run_slice(dir: &std::path::Path, rest: &[String]) -> std::io::Result<()> {
                     // clean up (`docs/10` point 2).
                     let id = session.session_id;
                     let cgroup = session.cgroup;
+                    let sensor = session_sensor.clone();
                     std::thread::spawn(move || {
-                        platform::release_when_empty(id, cgroup.as_deref());
+                        platform::release_when_empty(id, cgroup.as_deref(), sensor.as_deref());
                     });
                 },
                 || false,

@@ -37,6 +37,6 @@ pub use seccomp::{
     Notification, OpenRequest, SeccompSupport, Unreproducible,
 };
 #[cfg(target_os = "linux")]
-pub use sensor::BpfSensor;
+pub use sensor::{BpfSensor, SessionWatch};
 #[cfg(target_os = "linux")]
 pub use session::{exit_like, spawn_supervised, Supervised};

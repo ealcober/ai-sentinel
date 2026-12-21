@@ -275,6 +275,25 @@ pub struct Supervision {
     /// Where an observed open goes, so the daemon still sees the actions after
     /// the notification loop moved into the session.
     pub observed: std::sync::Mutex<Option<crate::declare::Declared>>,
+    /// The kernel sensor, when the operator asked for one (`--sensor`). `None`
+    /// is an absent capability, and a registration then says nothing about
+    /// being observed rather than claiming it is not.
+    pub sensor: std::sync::Mutex<Option<std::sync::Arc<dyn SessionObserver>>>,
+}
+
+/// What the control plane needs of the kernel sensor: to start watching a
+/// session **before** the session's command exists.
+///
+/// A trait here because `ipc` may not name a platform adapter (§3.1); the
+/// composition root implements it over `aisme_linux::SessionWatch`.
+pub trait SessionObserver: Send + Sync {
+    /// Watch every process in the session cgroup at `cgroup` as `session_id`.
+    ///
+    /// # Errors
+    ///
+    /// Why the session is not observed, in words for the person who launched
+    /// it.
+    fn observe(&self, cgroup: &str, session_id: u64) -> Result<(), String>;
 }
 
 impl Supervision {
@@ -285,6 +304,14 @@ impl Supervision {
             policy,
             sessions: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             observed: std::sync::Mutex::new(None),
+            sensor: std::sync::Mutex::new(None),
+        }
+    }
+
+    /// Watch registering sessions with the kernel sensor.
+    pub fn sensing(&self, sensor: std::sync::Arc<dyn SessionObserver>) {
+        if let Ok(mut slot) = self.sensor.lock() {
+            *slot = Some(sensor);
         }
     }
 
@@ -835,10 +862,35 @@ fn register_session(
             },
         );
     }
-    rpc::response(
-        request.id,
-        Value::object([("outcome", Value::string("accepted"))]),
-    )
+    // **Watched before it is answered.** `aisme run` starts the command only
+    // after reading this answer, so a watch written here precedes the
+    // session's first open; `on_session` runs after the answer is written and
+    // would race it (`docs/19` point 2). A session the sensor could not watch
+    // is told so — it runs, enforced as before, and is not reported observed.
+    let sensor = supervision.sensor.lock().ok().and_then(|s| s.clone());
+    let observed = sensor.map(|sensor| {
+        match ancillary
+            .registered
+            .as_ref()
+            .and_then(|r| r.cgroup.as_deref().map(|c| (r, c)))
+        {
+            Some((registered, cgroup)) => sensor.observe(cgroup, registered.session_id),
+            None => Err("the session has no cgroup, which is what the sensor watches".to_owned()),
+        }
+    });
+    let mut result =
+        std::collections::BTreeMap::from([("outcome".to_owned(), Value::string("accepted"))]);
+    match observed {
+        None => {}
+        Some(Ok(())) => {
+            result.insert("observed".to_owned(), Value::Bool(true));
+        }
+        Some(Err(why)) => {
+            result.insert("observed".to_owned(), Value::Bool(false));
+            result.insert("sensor".to_owned(), Value::string(why));
+        }
+    }
+    rpc::response(request.id, Value::Object(result))
 }
 
 /// Serve one line-framed request from `line`, as `peer`.
@@ -2039,6 +2091,95 @@ mod tests {
             Some(3),
             "the session's unattended answer was `d`, and the answer decides"
         );
+    }
+
+    /// A sensor that records what it was asked to watch, and answers as told.
+    struct Recording {
+        calls: std::sync::Mutex<Vec<(String, u64)>>,
+        answer: Result<(), String>,
+    }
+
+    impl SessionObserver for Recording {
+        fn observe(&self, cgroup: &str, session_id: u64) -> Result<(), String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((cgroup.to_owned(), session_id));
+            self.answer.clone()
+        }
+    }
+
+    fn register_sensed(
+        sensor: Option<std::sync::Arc<Recording>>,
+        cgroup: Option<&str>,
+    ) -> json::Value {
+        let extra = cgroup.map_or_else(String::new, |c| format!(r#","cgroup":"{c}""#));
+        let line = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"registerSession","params":{{"session_id":7{extra}}}}}"#
+        );
+        let supervision = Supervision::new(None);
+        if let Some(sensor) = sensor {
+            supervision.sensing(sensor);
+        }
+        let answer = serve_line(
+            &line,
+            &user(),
+            OWNER,
+            &mut Declarations::new(),
+            &mut None,
+            &mut Ancillary::default(),
+            &supervision,
+        );
+        json::parse(&answer).unwrap().get("result").unwrap().clone()
+    }
+
+    /// **A session is watched before it is answered**, and the answer says
+    /// whether it was (`docs/19` point 2). `aisme run` starts the command only
+    /// after it reads this answer, so the watch — which the answer reports —
+    /// has necessarily happened before the session's first open. Through
+    /// `serve_line`, the function the daemon runs.
+    #[test]
+    fn a_registration_is_watched_before_it_is_answered_and_says_so() {
+        let cgroup = "/sys/fs/cgroup/user.slice/aisme-0123456789abcdef";
+
+        // No sensor: an absent capability, and the answer claims nothing.
+        let none = register_sensed(None, Some(cgroup));
+        assert!(none.get("observed").is_none(), "{none:?}");
+
+        // A sensor that watched it: asked once, with the session's own cgroup.
+        let sensor = std::sync::Arc::new(Recording {
+            calls: std::sync::Mutex::new(Vec::new()),
+            answer: Ok(()),
+        });
+        let watched = register_sensed(Some(std::sync::Arc::clone(&sensor)), Some(cgroup));
+        assert_eq!(watched.get("observed"), Some(&json::Value::Bool(true)));
+        assert_eq!(*sensor.calls.lock().unwrap(), vec![(cgroup.to_owned(), 7)]);
+
+        // A sensor that could not: the session is accepted, and told why.
+        let refusing = std::sync::Arc::new(Recording {
+            calls: std::sync::Mutex::new(Vec::new()),
+            answer: Err("AISME_SESSIONS insert: full".to_owned()),
+        });
+        let refused = register_sensed(Some(refusing), Some(cgroup));
+        assert_eq!(
+            refused.get("outcome").and_then(json::Value::as_str),
+            Some("accepted")
+        );
+        assert_eq!(refused.get("observed"), Some(&json::Value::Bool(false)));
+        assert_eq!(
+            refused.get("sensor").and_then(json::Value::as_str),
+            Some("AISME_SESSIONS insert: full")
+        );
+
+        // No cgroup: nothing to watch it by, and that is said rather than
+        // reported as observed.
+        let bare = std::sync::Arc::new(Recording {
+            calls: std::sync::Mutex::new(Vec::new()),
+            answer: Ok(()),
+        });
+        let unwatched = register_sensed(Some(std::sync::Arc::clone(&bare)), None);
+        assert_eq!(unwatched.get("observed"), Some(&json::Value::Bool(false)));
+        assert!(bare.calls.lock().unwrap().is_empty());
     }
 
     /// The one place a client's string becomes a filesystem operation, and the

@@ -192,6 +192,83 @@ pub fn sensors(caps: &CapabilitySet) -> Vec<Box<dyn Sensor>> {
     sensors
 }
 
+/// The kernel sensor the operator asked for with `--sensor`, and the handle
+/// that watches sessions with it.
+///
+/// **Asked for, never inferred.** `sensors` composes `BpfSensor` only from a
+/// measured capability, and `probe()` measures none until `F3.LD.01` — which
+/// is what keeps `I-12` intact on a host running the suite and `ADR-10`'s
+/// tripwire where it is. This is the other door, and only an operator opens
+/// it: no test, gate or hook passes `--sensor` on a host. Because it was asked
+/// for, a sensor that does not start **fails the daemon** with the kernel's
+/// own words — a daemon that started without it would report a machine as
+/// observed that is not (`docs/19` point 1).
+///
+/// # Errors
+///
+/// The sensor's start failure, verbatim, or that this platform has none.
+#[cfg(target_os = "linux")]
+pub fn requested_sensor() -> std::io::Result<(Box<dyn Sensor>, std::sync::Arc<SessionSensor>)> {
+    let mut bpf = aisme_linux::BpfSensor::new();
+    bpf.start(&SensorConfig::default())
+        .map_err(|e| std::io::Error::other(format!("--sensor: {}", e.detail)))?;
+    let watch = bpf
+        .sessions()
+        .ok_or_else(|| std::io::Error::other("--sensor: started, but has no session map"))?;
+    Ok((Box::new(bpf), std::sync::Arc::new(SessionSensor(watch))))
+}
+
+/// Off Linux there is no kernel sensor to ask for.
+///
+/// # Errors
+///
+/// Always.
+#[cfg(not(target_os = "linux"))]
+pub fn requested_sensor() -> std::io::Result<(Box<dyn Sensor>, std::sync::Arc<SessionSensor>)> {
+    Err(std::io::Error::other(
+        "--sensor: this build has no kernel sensor (Linux only)",
+    ))
+}
+
+/// The session map of the kernel sensor, as the control plane uses it.
+///
+/// The id a session is watched by is its cgroup directory's inode: on cgroup
+/// v2 that is the kernfs id `bpf_get_current_cgroup_id` returns, on a 64-bit
+/// kernel. **Proven only in a guest**, by the strongest test available — if the
+/// two differed, no session event would arrive at all (`docs/19`, register).
+pub struct SessionSensor(#[cfg(target_os = "linux")] aisme_linux::SessionWatch);
+
+impl SessionSensor {
+    /// The id a session cgroup is watched by.
+    fn id_of(cgroup: &str) -> std::io::Result<u64> {
+        use std::os::unix::fs::MetadataExt as _;
+        std::fs::metadata(cgroup).map(|m| m.ino())
+    }
+
+    /// Stop watching the cgroup whose id is `id`.
+    fn forget(&self, id: u64) {
+        #[cfg(target_os = "linux")]
+        self.0.unwatch(id);
+        #[cfg(not(target_os = "linux"))]
+        let _ = id;
+    }
+}
+
+impl crate::ipc::SessionObserver for SessionSensor {
+    fn observe(&self, cgroup: &str, session_id: u64) -> Result<(), String> {
+        let id = SessionSensor::id_of(cgroup).map_err(|e| format!("{cgroup}: {e}"))?;
+        #[cfg(target_os = "linux")]
+        {
+            self.0.watch(id, session_id).map_err(|e| e.detail)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (id, session_id);
+            Err("this build has no kernel sensor".to_owned())
+        }
+    }
+}
+
 /// Wait for a session's cgroup to empty, then remove it.
 ///
 /// **The one thing the daemon still owns about a session's life.** The
@@ -201,13 +278,26 @@ pub fn sensors(caps: &CapabilitySet) -> Vec<Box<dyn Sensor>> {
 /// is the supervised command by the time it could clean up, and somebody
 /// outside the session has to do it (`docs/10` point 2).
 #[cfg(target_os = "linux")]
-pub fn release_when_empty(session_id: u64, cgroup: Option<&str>) {
+pub fn release_when_empty(session_id: u64, cgroup: Option<&str>, sensor: Option<&SessionSensor>) {
+    // Read while the directory exists: once it is removed there is no inode to
+    // name the map entry by.
+    let watched = cgroup.and_then(|c| SessionSensor::id_of(c).ok());
     release_session_cgroup(session_id, cgroup);
+    // Unwatched once the session is gone, whether or not its directory could be
+    // removed: nothing in it can open anything any more.
+    if let (Some(sensor), Some(id)) = (sensor, watched) {
+        sensor.forget(id);
+    }
 }
 
 /// Off Linux there is no cgroup to release.
 #[cfg(not(target_os = "linux"))]
-pub fn release_when_empty(_session_id: u64, _cgroup: Option<&str>) {}
+pub fn release_when_empty(
+    _session_id: u64,
+    _cgroup: Option<&str>,
+    _sensor: Option<&SessionSensor>,
+) {
+}
 
 #[cfg(target_os = "linux")]
 fn release_session_cgroup(session_id: u64, cgroup: Option<&str>) {

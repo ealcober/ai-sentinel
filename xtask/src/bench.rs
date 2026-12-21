@@ -184,7 +184,8 @@ fn trace(len: usize) -> Vec<RawEvent> {
                 pad0: 0,
                 path_len: 0,
                 path: [0; 200],
-                reserved: [0; 20],
+                errno: 0,
+                reserved: [0; 16],
             };
             let path = format!("/work/repo/src/file{}.rs", i % 97);
             file.path_len = u16::try_from(path.len()).unwrap_or(0);

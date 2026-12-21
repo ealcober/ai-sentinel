@@ -41,6 +41,7 @@ Each takes a skeleton of points to Challenge, Verification, Implementation, Test
 | [16_atribucion_y_carga_del_sensor.md](16_atribucion_y_carga_del_sensor.md) | The attribution rule and the sensor load, verified against kernel source |
 | [17_plan_de_cierre_de_f2.md](17_plan_de_cierre_de_f2.md) | **The live closing plan.** Seven items, each amplified and each with its owner |
 | [18_preparacion_para_publicacion.md](18_preparacion_para_publicacion.md) | Preparing this repository for public release |
+| [19_challenge_ampliacion_sensor_de_sesion.md](19_challenge_ampliacion_sensor_de_sesion.md) | The session sensor end to end: what `F2.WS.11` half B stands on, and the four premises of `docs/17` point 5 that the source refuted |
 
 There is no `13`. It was a stub superseded before it was ever committed, and the gap is the honest
 record of a file that never existed here.

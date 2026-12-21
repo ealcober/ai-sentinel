@@ -602,7 +602,8 @@ mod tests {
             pad0: 0,
             path_len: 0,
             path: [0; 200],
-            reserved: [0; 20],
+            errno: 0,
+            reserved: [0; 16],
         };
         file.path_len = u16::try_from(path.len()).unwrap_or(0);
         file.path[..path.len()].copy_from_slice(path.as_bytes());

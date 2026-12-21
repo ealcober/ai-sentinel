@@ -352,6 +352,12 @@ fn boot_with(image: &Image, script: &str, what: &str, staged: &[Staged]) -> u8 {
             "-device",
             "virtio-net-pci,netdev=n0",
         ])
+        // Never the caller's terminal. `timeout` puts itself in its own
+        // process group, so from an interactive shell qemu is a background job,
+        // and `-nographic` reads stdin: the kernel stops it with SIGTTIN before
+        // the guest boots, and the run sits at 0 % CPU until `timeout` fires.
+        // Every earlier run came from a shell with no tty, which is why it hid.
+        .stdin(std::process::Stdio::null())
         .stdout(
             logfile
                 .try_clone()

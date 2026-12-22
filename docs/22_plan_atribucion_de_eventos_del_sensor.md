@@ -505,7 +505,7 @@ link to the shell is cut and 1 action is attributed; with it, 3 are.
 
 ## Point 13 — `register`'s documentation is attached to `json_string`
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented.** The block moved, unchanged, to directly above `fn register` in
 `crates/aisme-cli/src/run.rs`. `json_string` keeps its own. Acceptance, as written: after `cargo doc
@@ -577,7 +577,7 @@ names the line as readiness, and that is now true. CHANGELOG *Fixed*.
 
 ## Point 15 — Plan citations by line number drift, and only task-anchored ones are checked
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented.**
 - **The tool**, `tools/plan-citations/` (`rewrite.py` and its README), rewrote **46** citations.
@@ -1064,7 +1064,7 @@ daemon's own `/proc/self`**". CHANGELOG *Fixed*.
 
 ## Point 20 — The WAL's fsync moves off the hot loop
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented, host half.**
 - `FsyncPolicy`, the flusher, the roll hand-over and `Drop` in `crates/aisme-agentd/src/wal.rs`.
@@ -1079,7 +1079,10 @@ Measured:
   `group` and **15 950 µs** under `--fsync tick`.
 
 *Corrected during implementation:*
-- A sync that fails on the flusher is stored and returned by the next `append`. The loop stops on
+- A sync that fails on the flusher is stored and returned by the next `append`. When no `append`
+  follows (the stop), `Drop` prints it, and prints a failed final `sync_all` too, on stderr. `Drop`
+  cannot return an error, and a silent stop would claim the newest events are on disk. Added by the
+  revision. The loop stops on
   it as it did when the sync was its own. The challenge above did not say how an error crosses
   threads.
 - The three existing WAL tests assert per-tick behaviour, so they pass `FsyncPolicy::Tick`.
@@ -1192,7 +1195,7 @@ CHANGELOG *Changed*.
 
 ## Point 21 — The enter program records an empty path when the caller's page is not resident
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented on a corrected premise.** The implementation below marks a deferred open with bit 63
 of the stashed pointer. That leaves nowhere for the open's `flags` and `mode`, which the deferred
@@ -1293,7 +1296,7 @@ mark set. **Acceptance:**
 
 ## Point 22 — A crafted symlink to `/proc/self/fd/N` still resolves to the daemon's file
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented** as below, in `crates/aisme-linux/src/resolve.rs`:
 - the `openat2` probe at construction, and `uses_openat2()`;
@@ -1364,7 +1367,7 @@ unchanged. **Acceptance:** `cargo test -p aisme-linux resolve::` reports 8 passe
 
 ## Point 23 — The end hook's own open is attributed to the call it closes
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented** as below:
 - `declarers`, the guard and `Recorded::harness` in `crates/aisme-agentsim/src/record.rs`;
@@ -1439,7 +1442,7 @@ The existing tests are unchanged and pass.
 
 ## Point 24 — The standalone `--serve-ipc` daemon leaves its socket file behind
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented** as below:
 - the refusal and the banner in `crates/aisme-agentd/src/main.rs`;
@@ -1518,11 +1521,10 @@ Measured:
   an incomplete recording`); a sensor with no count line is refused (`completeness is unknown`); no
   sensor prints `no sensor ran`.
 
-**Guest half not observed.** Run 5 printed no drop line, because the scenario keeps only the
-`sensor:` lines that contain `parent` (`tests/scenarios/f0_asset02_attribution.sh:93`). Step 4
-below says that grep "already prints the new line"; it does not. The daemon writes the line; the
-scenario drops it. This is a finding for `challenge-revision`: widen the grep to
-`'^sensor: .* (parent|dropped|drop count)'`, then run the scenario once more.
+**Guest half not observed yet.** Run 5 printed no drop line, because the scenario kept only the
+`sensor:` lines that contain `parent`. Step 4 below says that grep "already prints the new line";
+it did not. The revision widened it to `'^sensor: .* (parent|dropped|drop count)'`, checked against
+the daemon's three line shapes. The next run of point 4's scenario shows the count.
 
 **Emerged from the revision, not implemented. Recommended before point 11.** The BPF program
 counts in `AISME_DROPS` every event it could not deliver: a full ring buffer, a full in-flight map,
@@ -1614,7 +1616,7 @@ be 0, and `seal` refuses otherwise. CHANGELOG *Fixed*.
 
 ## Point 26 — A killed `forensicd --tail` can leave an empty cursor that blocks the next run
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Emerged during the third implementation run, as a blocker of its own baseline.** The workspace
 baseline failed with `a_killed_tail_loses_nothing`
@@ -1649,7 +1651,13 @@ failing against the in-place write) runs as a canary after the commit.
 
 ## Point 27 — A deferred open leaves a gap in `seq`
 
-**Estado:** PENDIENTE
+**Estado:** IMPLEMENTADO
+
+**Implemented in the revision of 2026-12-22**, as a defect point 21 introduced. `observe_openat`
+takes `seq` in the branch that submits, after the deferral decision, so a discarded slot consumes
+no number. The exit program already took its own at submit. `cargo xtask build-ebpf`: PASS.
+**Guest half pending:** in point 4's scenario, the deferring CPU's `seq` runs without a gap
+(run 5 had none at 17 and 52).
 
 **Emerged from point 4's run 5, not implemented.** `observe_openat` takes the next sequence number
 (`event.seq = next_seq()`, `crates/aisme-ebpf/src/main.rs:221`) before it reads the path. When the
@@ -1814,3 +1822,47 @@ clean, and `verify-docs`, `verify-budgets`, `verify-layering` and `test-skeleton
 - A stop by signal drains before it reports.
 - A named `AISME_AGENTD_SOCKET` makes registration mandatory.
 - The gate scans for credentials at every commit.
+
+---
+
+## Revision (challenge-revision), 2026-12-22, second round — audited, not sealed
+
+**Scope.** `38edd09` (points 13, 15, 20–26) and `d8bfe02`, against the code as of `d8bfe02`. Points
+13, 15, 20, 21, 22, 23, 24 and 26 are `AUDITADO`.
+
+**Not sealed, by rule.**
+- Point 11, the final recording, is `BLOQUEO`.
+- Point 25's guest half has not been observed, because the scenario hid its line until this
+  revision.
+- Point 27, remediated here, awaits its guest run.
+
+**Reversion, real.** Each production change was undone on a clean tree and restored with
+`git checkout`. The test failed in every case:
+
+| Point | Change undone | Test that failed |
+|---|---|---|
+| 15 | bare citations never found; only the first directory read | `a_bare_plan_citation_is_refused`; `citations_in_subdirectories_are_checked` |
+| 20 | no flusher under `Group` | `a_group_commit_is_synced_before_the_sink_closes` |
+| 22 | `openat2` never used | `a_crafted_symlink_to_a_magic_link_is_left_unresolved` |
+| 23 | the harness guard removed | `a_hooks_own_action_is_never_attributed` |
+| 24 | `--serve-ipc` alone accepted (the first attempt did not apply, so it was redone on the formatted text) | `serve_ipc_without_run_is_refused` |
+| 25 | the per-CPU sum wrapping | `per_cpu_drops_are_summed` |
+| 26 | the cursor written in place (canary after `38edd09`) | `a_cursor_is_replaced_whole_not_truncated_in_place` |
+
+Point 13's acceptance is `cargo doc` (2 matches on `register`, 0 on `json_string`). Point 21 is
+eBPF, which no host test can load (`I-12`); its guest run gave `paths: 0 empty`.
+
+**Findings, remediated.**
+- **BLOQUEANTE, point 20:** the WAL's `Drop` discarded a failed final `sync_all`, and a flusher
+  failure after the last `append` was never read. Both are printed now.
+- **BLOQUEANTE, point 21, recorded as point 27:** a deferred open's discarded slot consumed a
+  `seq`. The number is taken at submit.
+- **BLOQUEANTE, point 25:** the scenario's grep hid the drop line, so its acceptance could not be
+  met. Widened.
+
+**Constraints that hold from here.**
+- The WAL keeps the disk off the loop by default, and every sync failure is reported, returned or
+  printed.
+- No discarded event consumes a sequence number.
+- Every plan citation is anchored and checked.
+- A hook's own actions are never a tool call's.

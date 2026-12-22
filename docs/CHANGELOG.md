@@ -52,6 +52,7 @@ All notable changes to this repository. Format: [Keep a Changelog](https://keepa
   **A new empty repository is pushed to rather than renaming the old one.** A GitHub rename leaves a redirect, so every stale reference keeps working and never fails loudly; a new repository makes them all fail at once, which is what a check wants. `old-origin` keeps the previous remote so nothing is lost.
 
 ### Fixed
+- **A deferred open leaves no gap in `seq`** (`docs/22` point 27): the number is taken at submit, so a discarded slot consumes none. **A WAL sync that fails at stop is reported**: the sink's `Drop` prints a flusher failure no `append` returned and a failed final `sync_all`.
 - **A killed `forensicd --tail` cannot leave an empty cursor** (`docs/22` point 26). The cursor is written to a temporary file and renamed over the old one, so the next run finds the old cursor or the new one; truncating in place left an empty file, which the next run refused to start from.
 - **Every plan citation is anchored and checked** (`docs/22` point 15). `tools/plan-citations/` rewrote 46 bare `plan :NNNN` citations into `` `TASK` row (`:N`) `` or a section reference, each resolved against the plan as it was when the citation was written; `verify-docs` reads `docs/ai`, `docs/adr` and `docs/design` as well as `docs/`, and refuses a bare citation.
 - **`register`'s documentation is on `register`** (`docs/22` point 13), not on the `json_string` helper that sat between them.

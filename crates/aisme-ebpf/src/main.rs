@@ -218,7 +218,9 @@ fn observe_openat(ctx: &TracePointContext) -> Result<(), i32> {
     // SAFETY: a helper with no arguments and no pointers; unsafe only because
     // every `bpf_*` helper is. Boot-monotonic is the only clock §3.3 orders by.
     event.ts_ns = unsafe { bpf_ktime_get_boot_ns() };
-    event.seq = next_seq();
+    // `seq` is taken at submit, below: a deferred open discards this slot, and
+    // a number taken here would leave a gap that reads as a lost record
+    // (`docs/22` point 27).
     event.session_id = session_id;
     event.pid = pid;
     event.tgid = tgid;
@@ -281,6 +283,7 @@ fn observe_openat(ctx: &TracePointContext) -> Result<(), i32> {
     if deferred {
         slot.discard(0);
     } else {
+        event.seq = next_seq();
         slot.submit(0);
     }
     Ok(())

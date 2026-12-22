@@ -90,7 +90,8 @@ sed 's/^/  run: /' "$W/run.log"
 # The hot loop drains every millisecond; a second is a thousand ticks of slack.
 sleep 1
 kill -TERM $D; wait $D
-grep -E '^sensor: .* parent' "$W/agentd.log" | sed 's/^/  /'
+# The parent line, and the kernel's drop count beside it (docs/22 point 25).
+grep -E '^sensor: .* (parent|dropped|drop count)' "$W/agentd.log" | sed 's/^/  /'
 # How many ticks a second ran and the longest one: a stalled loop drains late,
 # and a late drain asks /proc about processes that have exited (docs/22 point 17).
 grep -E '^run: (stopped|longest|final drain)' "$W/agentd.log" | sed 's/^/  /'

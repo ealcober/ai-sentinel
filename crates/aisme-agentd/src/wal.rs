@@ -313,7 +313,23 @@ impl Drop for WalSink {
             }
             flush.1.notify_one();
             let _ = handle.join();
-            let _ = self.file.sync_all();
+            // `Drop` cannot return an error, so it says one: a sync that failed
+            // after the last `append`, or this last one, means the newest
+            // events may not be on the disk, and a silent stop would claim
+            // they are.
+            if let Some(failed) = flush
+                .0
+                .lock()
+                .ok()
+                .and_then(|mut state| state.failed.take())
+            {
+                eprintln!(
+                    "wal: {failed}; events written since the last good sync may not be durable"
+                );
+            }
+            if let Err(e) = self.file.sync_all() {
+                eprintln!("wal: final fsync failed: {e}; the last events may not be durable");
+            }
         }
     }
 }

@@ -461,11 +461,9 @@ fn record_open(
     // (`F2.WS.03`, and measured again here on 2026-09-15).
     event.tgid = actor.unwrap_or(0);
     event.ppid = actor_parent.unwrap_or(0);
-    event.ts_ns = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| {
-            u64::try_from(d.as_nanos() & u128::from(u64::MAX)).unwrap_or(0)
-        });
+    // The boot clock, as the kernel sensor stamps: every event on the stream
+    // carries one clock, because correlation compares times across producers.
+    event.ts_ns = crate::platform::boot_ns();
     // Written through L0's accessor, so the one place that knows the layout is
     // the one place that writes it. The path is what the caller asked the
     // kernel for, resolved by the supervisor before it asked, so
@@ -567,9 +565,9 @@ fn declare_tool_call(
                     .get("tool_name")
                     .and_then(Value::as_str)
                     .unwrap_or("");
-                let ts_ns = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX));
+                // The boot clock, the sensor's: a declaration is compared
+                // with the actions around it (`docs/22` point 1).
+                let ts_ns = crate::platform::boot_ns();
                 // **The phase**, from the hook event the harness fired.
                 // Absent and unrecognised both mean a **start**: a declaration
                 // that cannot say which it is must not close a call it never
@@ -1289,6 +1287,45 @@ fn serve_connection(
     Ok(())
 }
 
+/// Each socket this process bound, by path, with the `(dev, ino)` it had at the
+/// bind (`docs/22` point 7). A registry rather than a value handed back, because
+/// the bind happens on the control socket's thread and the clean exit on the
+/// main one.
+static BOUND: std::sync::Mutex<Vec<(std::path::PathBuf, (u64, u64))>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// The `(dev, ino)` a path names now, without following a symlink.
+fn identity(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt as _;
+    std::fs::symlink_metadata(path)
+        .ok()
+        .map(|m| (m.dev(), m.ino()))
+}
+
+/// On a clean exit, remove the socket this process bound at `path` — and only
+/// that one.
+///
+/// A file left behind reads as a daemon ready to anyone who polls for the file,
+/// and a real recording ran unregistered because a script did (`docs/22` point
+/// 7). The path is removed only while it still names the socket this process
+/// bound, so a newer daemon's socket at the same path is never deleted. A crash
+/// still leaves the file; the bind below removes a stale one, which is why
+/// readiness is the `ipc: serving` line and never the file. Returns whether it
+/// removed anything.
+pub fn remove_own_socket(path: &Path) -> bool {
+    let mine = BOUND.lock().ok().and_then(|bound| {
+        bound
+            .iter()
+            .rev()
+            .find(|(p, _)| p == path)
+            .map(|(_, id)| *id)
+    });
+    match (mine, identity(path)) {
+        (Some(mine), Some(now)) if mine == now => std::fs::remove_file(path).is_ok(),
+        _ => false,
+    }
+}
+
 /// Listen on `path`, serving every connection **concurrently**, one thread
 /// each.
 ///
@@ -1324,6 +1361,13 @@ fn serve_with(
         std::fs::remove_file(path)?;
     }
     let listener = UnixListener::bind(path)?;
+    if let (Ok(mut bound), Some(id)) = (BOUND.lock(), identity(path)) {
+        bound.push((path.to_path_buf(), id));
+    }
+    // **Ready is said after the bind, never before it** (`docs/22` point 14):
+    // this line is what a launcher waits for, and printed ahead of the bind it
+    // told a client to connect to a socket that did not exist yet.
+    println!("ipc: serving {} for uid {owner_uid}", path.display());
     let counter = Arc::new(counter);
     let on_session = Arc::new(on_session);
     let live = Arc::new(AtomicUsize::new(0));
@@ -1511,6 +1555,42 @@ mod tests {
             }
             other => panic!("wrong view: {other:?}"),
         }
+    }
+
+    /// A declaration carries the boot clock, the one the kernel sensor stamps.
+    ///
+    /// Bracketed by two readings of `platform::boot_ns`, the clock itself. On
+    /// Linux that is `CLOCK_BOOTTIME`, and a wall-clock stamp — about
+    /// 1.8·10¹⁸ ns — lies outside the bracket on any machine booted less than
+    /// fifty years ago, so this fails if the declaration path ever reads
+    /// another clock. No `cfg` here: platform choices live in the composition
+    /// root (`A-05`), and `boot_ns` answers on every platform.
+    #[test]
+    fn a_declaration_is_stamped_on_the_boot_clock() {
+        use aisme_core::sensor::{EventBatch, Sensor as _};
+
+        let (mut sensor, tx) = crate::declare::DeclarationSensor::new();
+        let mut d = Declarations::feeding(tx);
+        let before = crate::platform::boot_ns();
+        let _ = call_with(
+            "declareToolCall",
+            r#"{"toolcall_id":9,"tool_name":"Read"}"#,
+            &agent(),
+            &mut d,
+        );
+        let after = crate::platform::boot_ns();
+        let mut batch = EventBatch::with_capacity(4);
+        assert_eq!(
+            sensor
+                .poll(&mut batch, std::time::Duration::ZERO)
+                .expect("poll"),
+            1
+        );
+        let ts = batch.as_slice()[0].ts_ns;
+        assert!(
+            before <= ts && ts <= after,
+            "the declaration's {ts} is outside the boot-clock bracket {before}..{after}"
+        );
     }
 
     /// The declarer's parent is read from `/proc`, and the parser survives a

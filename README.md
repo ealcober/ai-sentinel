@@ -43,7 +43,7 @@ A working **walking skeleton**, phase F2 of eleven. What follows is what runs to
 | Kernel enforcement, write scope (one Landlock ruleset applied before `exec`, inherited by the whole tree) | **works** | measured: a write outside the scope is denied in kernel with **no supervisor woken** |
 | Session supervision (`aisme run` is the session's own ancestor, so every descendant is supervised; no component holds a capability) | **works** | `ADR-09` · `crates/aisme-cli/tests/session.rs` |
 | Intent plane (`aisme declare` as a pre/post-tool hook; start and end of each tool call) | **works** | 1 ms per call, measured |
-| Tool-call attribution (actions joined to the declaration that explains them; **ambiguity is marked, never guessed**) | **works for actions the supervisor sees; not yet for sensor events** | `crates/aisme-agentsim/src/record.rs`. Sensor events carry a different clock and no parent process, so a real session's 82 374 sensed opens join to nothing ([docs/22](docs/22_plan_atribucion_de_eventos_del_sensor.md)) |
+| Tool-call attribution (actions joined to the declaration that explains them; **ambiguity is marked, never guessed**) | **works for actions the supervisor sees; for sensor events, built and awaiting its guest proof** | `crates/aisme-agentsim/src/record.rs`. Every event carries the boot clock and sensed events their parent process, read at the drain; `tests/scenarios/f0_asset02_attribution.sh` proves the join in a guest ([docs/22](docs/22_plan_atribucion_de_eventos_del_sensor.md) points 1–4) |
 | Append-only WAL and forensic tail (`aisme-forensicd --tail`, resumes with zero loss) | **works** | `tests/tail.rs` |
 | Terminal adjudicator (the escalate class asks a human, in raw mode, with a real budget) | **works** | `crates/aisme-agentd/src/terminal.rs` |
 | eBPF sensor (`sys_enter_openat` and `sys_exit_openat`, real ring buffer, sessions watched by cgroup) | **loads and records** | in a guest, `ws11: PASS`; on kernel 7.2.15, one real Claude Code session: 82 374 opens recorded |
@@ -149,6 +149,10 @@ state in, or it cannot save anything:
 ```bash
 aisme run --scope ~/my-project --scope ~/.claude --scope /tmp --scope ~/.cache/claude-cli-nodejs -- claude
 ```
+
+**A session that should be watched is.** With `AISME_AGENTD_SOCKET` set, a session the daemon does not
+register is refused rather than run unwatched; with it unset and no daemon at the default socket,
+the session is warned and runs.
 
 Every `--scope` is a place the agent may **write**; everything else is refused in the kernel. A real
 agent writes more than its project — Claude Code keeps sessions and history in `~/.claude/` and

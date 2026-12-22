@@ -105,6 +105,8 @@ struct Loaded {
     _ebpf: Ebpf,
     ring: RingBuf<MapData>,
     sessions: SessionWatch,
+    /// Each drained event's parent, filled from `/proc` (`docs/22` point 2).
+    parents: ParentCache,
 }
 
 impl BpfSensor {
@@ -134,6 +136,14 @@ impl BpfSensor {
     #[must_use]
     pub fn sessions(&self) -> Option<SessionWatch> {
         self.loaded.as_ref().map(|l| l.sessions.clone())
+    }
+
+    /// The parent-fill counts, once the sensor has started — a handle for the
+    /// same reason `sessions` is one: the sensor moves into the engine, and the
+    /// frozen `Sensor` trait has no place for them (`ADR-08`).
+    #[must_use]
+    pub fn parent_counts(&self) -> Option<std::sync::Arc<ParentCounts>> {
+        self.loaded.as_ref().map(|l| l.parents.counts.clone())
     }
 }
 
@@ -180,6 +190,137 @@ impl Default for BpfSensor {
     fn default() -> BpfSensor {
         BpfSensor::new()
     }
+}
+
+/// Slots in the parent cache. A power of two, so a slot is a mask.
+const PARENT_SLOTS: usize = 4096;
+
+/// How many sensed events were given their parent at the drain, and how many
+/// could not be — shared with the daemon, which reports both when it stops.
+///
+/// **Counted because the fill cannot be complete.** A process that exits before
+/// its first event is drained has no `/proc` entry left to ask, and its events
+/// keep `ppid = 0`. How many that is on a real workload is a measurement
+/// (`docs/22` point 4), and a counter nobody reads would leave it a guess.
+#[derive(Default)]
+pub struct ParentCounts {
+    filled: std::sync::atomic::AtomicU64,
+    unknown: std::sync::atomic::AtomicU64,
+}
+
+impl ParentCounts {
+    /// `(given a parent, left without one)`.
+    #[must_use]
+    pub fn snapshot(&self) -> (u64, u64) {
+        use std::sync::atomic::Ordering::Relaxed;
+        (self.filled.load(Relaxed), self.unknown.load(Relaxed))
+    }
+}
+
+/// Each sensed process's parent, read from `/proc` at the drain and cached by
+/// `tgid` (`docs/22` point 2).
+///
+/// The BPF program leaves `ppid` at 0, because reading `task_struct->real_parent`
+/// needs CO-RE against a vmlinux BTF that F2 does not load. Correlation walks
+/// parents, so this fills it while the process can still be asked.
+///
+/// **No allocation after `start`** (`I-22`): the slots are allocated once, the
+/// path and the line are stack buffers, and the file is read with raw
+/// `open`/`read`. Direct-mapped, one entry per slot, so a collision replaces.
+///
+/// ponytail: a cached parent outlives its process. A `tgid` reused while still
+/// cached would be given its predecessor's parent; Linux hands pids out
+/// sequentially up to `pid_max` (4 194 304), so that needs four million forks in
+/// one session. The fork tracepoint (`sched_process_fork`, plan F3) removes the
+/// race and the cache together.
+struct ParentCache {
+    slots: Box<[(u32, u32)]>,
+    counts: std::sync::Arc<ParentCounts>,
+}
+
+impl ParentCache {
+    fn new() -> ParentCache {
+        ParentCache {
+            slots: vec![(0, 0); PARENT_SLOTS].into_boxed_slice(),
+            counts: std::sync::Arc::default(),
+        }
+    }
+
+    /// The parent of `tgid`, or 0 when it can no longer be read.
+    fn parent(&mut self, tgid: u32) -> u32 {
+        use std::sync::atomic::Ordering::Relaxed;
+        let slot = tgid as usize & (PARENT_SLOTS - 1);
+        if tgid != 0 && self.slots[slot].0 == tgid {
+            self.counts.filled.fetch_add(1, Relaxed);
+            return self.slots[slot].1;
+        }
+        if let Some(parent) = read_parent(tgid) {
+            self.slots[slot] = (tgid, parent);
+            self.counts.filled.fetch_add(1, Relaxed);
+            parent
+        } else {
+            self.counts.unknown.fetch_add(1, Relaxed);
+            0
+        }
+    }
+}
+
+/// Read `ppid` from `/proc/<tgid>/stat` without allocating.
+fn read_parent(tgid: u32) -> Option<u32> {
+    if tgid == 0 {
+        return None;
+    }
+    // "/proc/" + up to ten digits + "/stat" + NUL fits in 32 bytes.
+    let mut path = [0u8; 32];
+    let mut len = 0;
+    for &b in b"/proc/" {
+        path[len] = b;
+        len += 1;
+    }
+    let mut digits = [0u8; 10];
+    let mut n = tgid;
+    let mut count = 0;
+    while n > 0 {
+        digits[count] = b'0' + (n % 10) as u8;
+        n /= 10;
+        count += 1;
+    }
+    for i in (0..count).rev() {
+        path[len] = digits[i];
+        len += 1;
+    }
+    for &b in b"/stat" {
+        path[len] = b;
+        len += 1;
+    }
+    // `path[len]` is already the NUL the array was zeroed with.
+
+    // SAFETY: `path` is NUL-terminated and outlives the call.
+    let fd = unsafe { libc::open(path.as_ptr().cast(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    if fd < 0 {
+        return None;
+    }
+    // The command name is at most 16 bytes (`TASK_COMM_LEN`), so `ppid` lies
+    // well inside the first 512 bytes of the line.
+    let mut line = [0u8; 512];
+    // SAFETY: `fd` was just opened; `line` is writable for its full length.
+    let read = unsafe { libc::read(fd, line.as_mut_ptr().cast(), line.len()) };
+    // SAFETY: `fd` is ours and closed exactly once.
+    unsafe { libc::close(fd) };
+    let read = usize::try_from(read).ok()?;
+    parse_ppid(&line[..read])
+}
+
+/// `ppid` from a `/proc/<pid>/stat` line: the field after the state, which
+/// follows the **last** `)`, because the command name in parentheses may itself
+/// contain `)` and spaces (`proc(5)`).
+fn parse_ppid(stat: &[u8]) -> Option<u32> {
+    let close = stat.iter().rposition(|&b| b == b')')?;
+    let mut fields = stat[close + 1..]
+        .split(|&b| b == b' ')
+        .filter(|f| !f.is_empty());
+    let _state = fields.next()?;
+    std::str::from_utf8(fields.next()?).ok()?.parse().ok()
 }
 
 /// The cause of a load failure, **only where one was actually established**.
@@ -310,6 +451,7 @@ impl Sensor for BpfSensor {
             _ebpf: ebpf,
             ring,
             sessions: SessionWatch(std::sync::Arc::new(std::sync::Mutex::new(sessions))),
+            parents: ParentCache::new(),
         });
         Ok(())
     }
@@ -332,9 +474,15 @@ impl Sensor for BpfSensor {
             // read. It is skipped rather than parsed, and the skip shows as a
             // gap in `seq` rather than as a silently misread event (§3.6).
             if let Ok(exact) = <[u8; RAW_EVENT_SIZE]>::try_from(bytes) {
+                let mut event = RawEvent::from_bytes(exact);
+                // The program leaves the parent to the drain; asked now, while
+                // the process most likely still exists (`docs/22` point 2).
+                if event.ppid == 0 {
+                    event.ppid = loaded.parents.parent(event.tgid);
+                }
                 // `push` cannot fail: `remaining() > 0` was just checked, and
                 // this is the only writer.
-                if out.push(RawEvent::from_bytes(exact)).is_ok() {
+                if out.push(event).is_ok() {
                     added += 1;
                 }
             }
@@ -496,6 +644,54 @@ mod tests {
         // The capability is derived from what was established, not asserted.
         assert!(!sensor.capabilities().ringbuf);
         assert_eq!(sensor.capabilities(), CapabilitySet::NONE);
+    }
+
+    /// A live child's parent reads back as this process, through the
+    /// allocation-free reader the drain uses (`docs/22` point 2).
+    #[test]
+    fn the_parent_is_read_from_proc_stat() {
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep");
+        let parent = read_parent(child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(parent, Some(std::process::id()));
+    }
+
+    /// The command name sits in parentheses and may itself contain `)` and
+    /// spaces, so the parent is taken after the **last** `)`.
+    #[test]
+    fn a_command_name_with_a_parenthesis_parses() {
+        assert_eq!(parse_ppid(b"123 (a) b) S 45 1 1 0 -1"), Some(45));
+        assert_eq!(parse_ppid(b"7 (x y) R 1 7 7"), Some(1));
+        assert_eq!(parse_ppid(b"no parenthesis here"), None);
+        assert_eq!(parse_ppid(b"9 (cut) S"), None, "a line cut before ppid");
+    }
+
+    /// A process that is gone leaves 0 — "the producer did not have it" — and
+    /// is counted, never guessed; a cached one is answered without `/proc`.
+    #[test]
+    fn a_vanished_process_has_no_parent_and_is_counted() {
+        let mut cache = ParentCache::new();
+        let mut child = std::process::Command::new("true")
+            .spawn()
+            .expect("spawn true");
+        let gone = child.id();
+        child.wait().expect("reap");
+        assert_eq!(cache.parent(gone), 0);
+        assert_eq!(cache.counts.snapshot(), (0, 1));
+
+        let me = std::process::id();
+        let mine = cache.parent(me);
+        assert_ne!(mine, 0, "a live process has a parent");
+        assert_eq!(
+            cache.parent(me),
+            mine,
+            "the second answer comes from the cache"
+        );
+        assert_eq!(cache.counts.snapshot(), (2, 1));
     }
 
     #[test]

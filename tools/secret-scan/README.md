@@ -7,6 +7,9 @@ matters runs before the push.
 
 ## Run it
 
+The local gate runs it as step `F0.GATE.09`: `--staged` on every commit through the pre-commit hook, and `--history` and `--self-test` at `cargo xtask gate --level pr`. Run by hand:
+
+
 ```bash
 tools/secret-scan/secret-scan.sh --staged     # what the next commit would publish (the index)
 tools/secret-scan/secret-scan.sh --tree       # tracked files plus untracked, unignored ones

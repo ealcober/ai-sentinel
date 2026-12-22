@@ -157,7 +157,55 @@ fn toolchain_steps(level: Level) -> (u32, u32, u32) {
             }
         }
     }
+    // `F0.GATE.09`: no credential leaves this machine (`docs/22` point 9). The
+    // repository is public, so the index is scanned at every commit, and every
+    // commit on every ref — what a clone already holds — before a merge, with
+    // the scanner's own self-test beside it.
+    let modes: &[&str] = if level >= Level::Pr {
+        &["--history", "--self-test"]
+    } else {
+        &["--staged"]
+    };
+    let root = crate::workspace_root();
+    for mode in modes {
+        let label = format!("tools/secret-scan/secret-scan.sh {mode}");
+        match secret_scan(&root, &root, mode) {
+            Ok(()) => {
+                pass += 1;
+                println!("  PASS            {label}");
+            }
+            Err(found) => {
+                fail += 1;
+                println!("  FAIL            {label}  (F0.GATE.09)");
+                for line in found.lines().take(6) {
+                    println!("      {line}");
+                }
+            }
+        }
+    }
     (pass, fail, skip)
+}
+
+/// Run the secret scanner from `root` in `mode` against the repository at
+/// `repo`.
+///
+/// Exit 0 is `Ok`. Exit 1, a finding, and exit 2, a usage error or no
+/// repository, are both `Err` with the scanner's own lines: a scan that could
+/// not run has not shown that nothing leaks, so it is never a `SKIP`.
+fn secret_scan(root: &std::path::Path, repo: &std::path::Path, mode: &str) -> Result<(), String> {
+    let script = root.join("tools/secret-scan/secret-scan.sh");
+    let out = Command::new("bash")
+        .arg(&script)
+        .arg(mode)
+        .current_dir(repo)
+        .output()
+        .map_err(|e| format!("{}: {e}", script.display()))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    Err(text)
 }
 
 fn have(tool: &str) -> bool {
@@ -191,5 +239,46 @@ fn label(l: Level) -> &'static str {
         Level::Pr => "pr",
         Level::Nightly => "nightly",
         Level::Weekly => "weekly",
+    }
+}
+
+#[cfg(test)]
+// A panic is the failure report in a test; the gate's own code stays denied.
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::secret_scan;
+
+    fn git(repo: &std::path::Path, args: &[&str]) {
+        let ok = std::process::Command::new("git")
+            .args(args)
+            .current_dir(repo)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    }
+
+    /// `F0.GATE.09` fails on a staged credential and passes a clean index
+    /// (`docs/22` point 9). The scanner is the real one, run against a
+    /// throwaway repository, so this fails if the step stops reading its exit.
+    #[test]
+    fn the_secret_scan_step_fails_on_a_finding() {
+        let root = crate::workspace_root();
+        let repo = std::env::temp_dir().join(format!("aisme-gate-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&repo);
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "."]);
+        std::fs::write(repo.join("clean.txt"), "nothing here\n").unwrap();
+        git(&repo, &["add", "clean.txt"]);
+        assert!(
+            secret_scan(&root, &repo, "--staged").is_ok(),
+            "a clean index failed"
+        );
+
+        std::fs::write(repo.join(".env"), "TOKEN=placeholder\n").unwrap();
+        git(&repo, &["add", "-f", ".env"]);
+        let found = secret_scan(&root, &repo, "--staged").unwrap_err();
+        assert!(found.contains("credential-file-name"), "{found}");
+        let _ = std::fs::remove_dir_all(&repo);
     }
 }

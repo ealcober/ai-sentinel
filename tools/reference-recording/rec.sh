@@ -46,20 +46,22 @@ pin)
   ;;
 smoke)
   [ -x "$BIN/aisme" ] || die "run pin first"
+  # No daemon: AISME_AGENTD_SOCKET is removed rather than pointed at nothing, because
+  # a named socket makes registration mandatory (docs/22 point 5).
   # ADR-11 Decision 3: three writes that failed in the discarded attempt. Under / all three
   # must pass; under the discarded set none may, or the check cannot fail and proves nothing.
   W='python3 -c "import pty; pty.openpty(); print(\"PTY_OK\")" 2>/dev/null;
      echo aisme > /proc/self/comm 2>/dev/null && echo COMM_OK;
      t=$HOME/.aisme-smoke.$$; echo x > $t 2>/dev/null && mv $t $HOME/.aisme-smoke && rm $HOME/.aisme-smoke && echo HOME_RENAME_OK'
   echo "--- under ${SCOPES[*]} (expect PTY_OK COMM_OK HOME_RENAME_OK)"
-  A=$(AISME_AGENTD_SOCKET=/nonexistent "$BIN/aisme" run "${SCOPES[@]}" -- sh -c "$W" 2>/dev/null); echo "$A"
+  A=$(env -u AISME_AGENTD_SOCKET "$BIN/aisme" run "${SCOPES[@]}" -- sh -c "$W" 2>/dev/null); echo "$A"
   echo "--- control, the discarded set (expect none of the three)"
-  B=$(AISME_AGENTD_SOCKET=/nonexistent "$BIN/aisme" run "${OLD_SCOPES[@]}" -- sh -c "$W" 2>/dev/null); echo "${B:-<nothing>}"
+  B=$(env -u AISME_AGENTD_SOCKET "$BIN/aisme" run "${OLD_SCOPES[@]}" -- sh -c "$W" 2>/dev/null); echo "${B:-<nothing>}"
   rm -f "$HOME"/.aisme-smoke*
   # Count the markers, not the output: aisme run prints its banner on stdout (run.rs:489, :520).
   if [ "$(echo "$A" | grep -c _OK)" = 3 ] && [ "$(echo "$B" | grep -c _OK)" = 0 ]; then echo "SMOKE PASS"; else echo "SMOKE FAIL: the re-record waits (ADR-11)"; SMOKE_FAILED=1; fi
   echo "--- claude, one short prompt under ${SCOPES[*]}"
-  AISME_AGENTD_SOCKET=/nonexistent "$BIN/aisme" run "${SCOPES[@]}" -- \
+  env -u AISME_AGENTD_SOCKET "$BIN/aisme" run "${SCOPES[@]}" -- \
     sh -c "cd \"$REPO\" && claude -p 'Reply with the single word OK' && echo CLAUDE_OK" 2>&1 | tail -2
   [ -z "${SMOKE_FAILED:-}" ] || exit 1
   ;;

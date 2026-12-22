@@ -132,6 +132,12 @@ SuppressionRule {
 
 *Learned* rules come from the end-of-learning-mode report when the user bulk-accepts a pattern; they carry the report id so a reviewer can see why something went quiet. Every rule is listed in the UI with its hit count and expiry and is revocable in one click. Suppression rules, like grants, are **per-machine and never synced** to paired devices.
 
+**Shipped candidates, with the measurement behind each.** A shipped rule needs evidence that the pattern is benign and frequent:
+
+| Candidate | Evidence | Why it is benign |
+|---|---|---|
+| An inferred `EACCES` on a **read** of `/proc/<pid>/environ` of a process owned by another uid | One real Claude Code session, 289 s: **1111** such records, every one from a process loading `libproc2` (`ps`, `pgrep`) — `docs/22` point 8 | The kernel refuses another user's environment to everybody, and the tools ignore the refusal; no policy and no scope is involved. The record stays (`I-26`), and only the notification is silenced |
+
 ## 6. Prompt fatigue is the primary failure mode
 
 A permission system that asks too much gets blanket-approved, and then it is worse than nothing because it manufactures consent. Countermeasures, all already available in the plan:

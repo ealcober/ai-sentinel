@@ -37,9 +37,9 @@ pub(crate) struct Counts {
     pub(crate) unattributed: u32,
 }
 
-/// `cargo xtask seal-trace <wal-dir> --agent <a> --model <m> --wallclock <s> [--commit <sha>]`.
+/// `cargo xtask seal-trace <wal-dir> --agent <a> --model <m> --wallclock <s> [--commit <sha>] [--out <dir>]`.
 pub(crate) fn run(args: &[&str]) -> u8 {
-    let (wal, meta) = match parse(args) {
+    let (wal, meta, out) = match parse(args) {
         Ok(parsed) => parsed,
         Err(e) => {
             eprintln!("seal-trace: {e}");
@@ -54,7 +54,13 @@ pub(crate) fn run(args: &[&str]) -> u8 {
         }
     };
     let recorded = record::from_events(&events);
-    let dir = crate::workspace_root().join(FIXTURE);
+    let dir = match target_dir(out.as_deref()) {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("seal-trace: {e}");
+            return 2;
+        }
+    };
     match seal(
         &recorded.trace,
         recorded.unattributed,
@@ -84,9 +90,9 @@ pub(crate) fn run(args: &[&str]) -> u8 {
     }
 }
 
-fn parse(args: &[&str]) -> Result<(String, Meta), String> {
+fn parse(args: &[&str]) -> Result<(String, Meta, Option<String>), String> {
     const USAGE: &str = "usage: cargo xtask seal-trace <wal-dir> --agent <name and version> \
-                         --model <model> --wallclock <seconds> [--commit <sha>]";
+                         --model <model> --wallclock <seconds> [--commit <sha>] [--out <dir>]";
     let flag = |name: &str| {
         args.iter()
             .position(|a| *a == name)
@@ -116,7 +122,29 @@ fn parse(args: &[&str]) -> Result<(String, Meta), String> {
             commit,
             wallclock_seconds,
         },
+        flag("--out"),
     ))
+}
+
+/// Where the trace is sealed: the committed fixture, or `--out`.
+///
+/// `--out` exists so a guest scenario or a dry run can seal a recording
+/// without overwriting the fixture (`docs/22` point 3). `seal` edits the
+/// manifest key by key and keeps its comments, so a directory without one
+/// gets the fixture's own manifest as its template first.
+fn target_dir(out: Option<&str>) -> Result<std::path::PathBuf, String> {
+    let fixture = crate::workspace_root().join(FIXTURE);
+    let Some(out) = out else {
+        return Ok(fixture);
+    };
+    let dir = std::path::PathBuf::from(out);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("--out {out}: {e}"))?;
+    let manifest = dir.join("manifest.toml");
+    if !manifest.exists() {
+        std::fs::copy(fixture.join("manifest.toml"), &manifest)
+            .map_err(|e| format!("--out {out}: the manifest template: {e}"))?;
+    }
+    Ok(dir)
 }
 
 /// The commit HEAD names. The binaries that recorded should have been built from
@@ -283,7 +311,7 @@ pub(crate) fn seal(
 
 #[cfg(test)]
 mod tests {
-    use super::{counts, refuse, seal, set, Meta, FIXTURE};
+    use super::{counts, parse, refuse, seal, set, target_dir, Meta, FIXTURE};
     use aisme_agentsim::record::synthesise;
     use aisme_agentsim::trace::{Action, Trace};
 
@@ -311,6 +339,54 @@ mod tests {
 
     fn synthetic() -> Trace {
         synthesise(10)
+    }
+
+    /// `--out` seals somewhere else and leaves the committed fixture's bytes
+    /// exactly as they were (`docs/22` point 3).
+    #[test]
+    fn seal_into_another_directory_leaves_the_fixture_alone() {
+        let fixture = crate::workspace_root().join(FIXTURE);
+        let before: Vec<(String, Vec<u8>)> = ["manifest.toml", "trace.txt"]
+            .iter()
+            .filter_map(|f| {
+                std::fs::read(fixture.join(f))
+                    .ok()
+                    .map(|b| ((*f).to_owned(), b))
+            })
+            .collect();
+
+        let out = std::env::temp_dir().join(format!("aisme-seal-out-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&out);
+        let out_s = out.to_string_lossy().into_owned();
+        let (_, meta, parsed) = parse(&[
+            "wal",
+            "--agent",
+            "a 1",
+            "--model",
+            "m",
+            "--wallclock",
+            "1",
+            "--commit",
+            "0000000000000000000000000000000000000000",
+            "--out",
+            &out_s,
+        ])
+        .expect("parse");
+        assert_eq!(parsed.as_deref(), Some(out_s.as_str()));
+        let dir = target_dir(parsed.as_deref()).expect("target dir");
+        assert_eq!(dir, out);
+        seal(&synthetic(), 0, 0, &meta, &dir).expect("seal into --out");
+        let m = crate::assets::read(&out_s).expect("the sealed manifest passes the check");
+        assert!(m.missing_fields.is_empty() && m.unfilled.is_empty());
+
+        for (name, bytes) in before {
+            assert_eq!(
+                std::fs::read(fixture.join(&name)).unwrap(),
+                bytes,
+                "the fixture's {name} changed"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&out);
     }
 
     #[test]

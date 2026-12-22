@@ -243,6 +243,12 @@ fn run_slice(dir: &std::path::Path, rest: &[String]) -> std::io::Result<()> {
     let caps = platform::probe();
     let mut sensors: Vec<Box<dyn Sensor>> = platform::sensors(&caps);
     let session_sensor = asked_sensor(sensor_asked, &mut sensors)?;
+    // Kept for the run summary: `session_sensor` itself moves into the control
+    // socket's thread below.
+    let parents = session_sensor.clone();
+    // Kept for the clean exit, which removes the socket this daemon bound;
+    // `socket` itself moves into the control socket's thread.
+    let own_socket = socket.clone();
     let (declarations, declared) = declare::DeclarationSensor::new();
     sensors.push(Box::new(declarations));
     // The recorded trace joins the same stream, beside whatever the platform
@@ -272,7 +278,7 @@ fn run_slice(dir: &std::path::Path, rest: &[String]) -> std::io::Result<()> {
     // declaration crosses by channel rather than by sharing the engine.
     if let Some(path) = socket {
         let owner = ipc::Peer::from_current_uid();
-        println!("ipc: serving {path} for uid {}", owner.uid);
+        // `ipc: serving` is printed by the serving thread once it has bound.
         // What the daemon answers a supervisor with: the compiled policy, and
         // the facts each session declared about itself. The **supervisor is the
         // session's own parent** now — only an ancestor may read a held open's
@@ -358,7 +364,20 @@ fn run_slice(dir: &std::path::Path, rest: &[String]) -> std::io::Result<()> {
         "run: {} event(s) drained, {} path(s) resolved, {} unresolved, {} finding(s)",
         totals.drained, totals.resolved, totals.unresolved, totals.findings
     );
+    finish(parents.as_deref(), own_socket.as_deref());
     Ok(())
+}
+
+/// The end of a clean run, after its accounting: the parent-fill line where a
+/// kernel sensor ran (`docs/22` point 2), and the removal of the socket this
+/// daemon bound (point 7).
+fn finish(parents: Option<&platform::SessionSensor>, own_socket: Option<&str>) {
+    if let Some(line) = parents.and_then(platform::SessionSensor::parents_report) {
+        println!("{line}");
+    }
+    if let Some(path) = own_socket {
+        ipc::remove_own_socket(std::path::Path::new(path));
+    }
 }
 
 /// Say what this machine would serve, and what it costs where it falls short.
@@ -493,7 +512,6 @@ fn main() {
                 std::process::exit(1);
             };
             let owner = ipc::Peer::from_current_uid();
-            println!("ipc: serving {path} for uid {}", owner.uid);
             if let Err(e) = ipc::serve(std::path::Path::new(&path), owner.uid, || false) {
                 eprintln!("ipc: {e}");
                 std::process::exit(1);

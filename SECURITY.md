@@ -8,6 +8,10 @@ Please include what you did, what happened, and what you expected. A proof of co
 
 **Acknowledgement within 7 days. A first assessment within 30 days.** This project is maintained by one person; those are honest figures rather than an SLA.
 
+## Credentials in this repository
+
+The repository is public. Every commit's index is scanned for credentials by the local gate (`tools/secret-scan/secret-scan.sh --staged`, step `F0.GATE.09`), and every commit on every ref before a merge (`--history`). GitHub's secret scanning and push protection are enabled as well. If you find a credential here anyway, report it privately as above: it is rotated first, whatever happens to the history.
+
 ## Scope
 
 The threat model is in [`docs/security/01_threat-model.md`](docs/security/01_threat-model.md), and reading its §2 before reporting will save us both time. In particular, two adversaries are **explicitly out of scope for prevention**, by design and with the reasoning written down:

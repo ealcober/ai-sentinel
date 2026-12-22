@@ -21,7 +21,9 @@ made by an ancestor of the action, or by a child of one, **at or before** the ac
 
 ## Point 1 — Declarations and sensor events are stamped on different clocks
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented 2026-12-22.** `platform::boot_ns()` reads `CLOCK_BOOTTIME` and the declaration and supervised-open paths call it. The `ts_ns` consumers were checked first, as 2 says: `record.rs` compares relative times, `forensicd` prints the raw value, and `ring.rs` stamps a gap. None reads epoch time. `a_declaration_is_stamped_on_the_boot_clock` and `sensor_shaped_events_are_attributed` pass, `test-skeleton` passes, and plan §3.3 names the one clock.
 
 **1. Challenge.**
 - The sensor stamps `bpf_ktime_get_boot_ns()` (`crates/aisme-ebpf/src/main.rs:180`, `:293`), and
@@ -70,7 +72,9 @@ guest, not before.
 
 ## Point 2 — Sensor events carry no parent process
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented 2026-12-22.** `ParentCache` in `crates/aisme-linux/src/sensor.rs` fills `ppid` at the drain with no allocation; `ParentCounts` reaches the daemon's run summary through `SessionSensor`. `cargo test -p aisme-linux parent`: 3 passed; `verify-budgets`: PASS. The BPF comment at `main.rs:185` names the fill and plan `F2.WS.02` carries it.
 
 **1. Challenge.**
 - The BPF program leaves `ppid = 0`, and its comment says *"Ingest fills it from
@@ -105,8 +109,14 @@ guest, not before.
 - `/proc/<tgid>/stat` is read into a 512-byte stack buffer, and the parent is parsed as the fourth
   field after the last `)`. The command name may itself contain `)`.
 - A process that is gone, or a line that does not parse, leaves 0, which is the documented "the
-  producer did not have it". It is counted in a new drop-style counter, `parents_unknown`, reported
-  where `AISME_DROPS` already is. A counter nobody reads may as well not exist.
+  producer did not have it". It is counted in `ParentCounts`, which the daemon prints in its run summary
+  (`sensor: N event(s) given their parent from /proc, M without one`); M is
+  `parents_unknown` below. It is shared the way `SessionWatch` is, because the frozen
+  `Sensor` trait has no place for it (`ADR-08`). A counter nobody reads may as well
+  not exist. *Corrected during implementation:* the plan had the counter reported
+  "where `AISME_DROPS` already is", but nothing in user space reads `AISME_DROPS`:
+  `grep -rn AISME_DROPS crates/aisme-agentd crates/aisme-linux/src` finds only the
+  map's definition.
 - The BPF comment at `main.rs:185` is rewritten to name the function that does the fill, and the
   commit says so.
 
@@ -115,7 +125,8 @@ guest, not before.
   its `ppid` reads back as this test's pid.
 - New: `a_command_name_with_a_parenthesis_parses`, on the parser with a literal line such as
   `123 (a) b) S 45 …` → 45.
-- New: `a_vanished_process_leaves_zero_and_counts`.
+- New: `a_vanished_process_has_no_parent_and_is_counted`, named so the acceptance
+  filter below matches it.
 - The `I-22` allocation test (`F1.RT.03`) keeps passing, with the fill on its path.
 - Acceptance: `cargo test -p aisme-linux parent`, 3 passed; `cargo xtask verify-budgets` passes.
 
@@ -124,7 +135,9 @@ guest, not before.
 
 ## Point 3 — `seal-trace` can only write the committed fixture
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented 2026-12-22.** `--out <dir>` goes through `target_dir`, which copies the fixture's manifest in as the template when the directory has none. `cargo test -p xtask seal`: 7 passed, including `seal_into_another_directory_leaves_the_fixture_alone`. Annex H's comment and the plan row name the flag; `annex_h.rs`'s comment, which named ADR-10, now names ADR-11.
 
 **1. Challenge.** `xtask/src/seal.rs:22` fixes the output at `tests/fixtures/reference-trace`, so a
 guest proof (point 4) or a dry run cannot seal without overwriting the fixture.
@@ -147,7 +160,11 @@ the check. The existing six tests are unchanged. Acceptance: `cargo test -p xtas
 
 ## Point 4 — The join is proven in a guest before the host is used again
 
-**Estado:** AMPLIADO
+**Estado:** BLOQUEO
+
+**BLOQUEO:** the guest run itself, which the owner launches: `cargo xtask vm run ubuntu-24.04 --with-dist -- "$(cat tests/scenarios/f0_asset02_attribution.sh)"`. It must print `attribution: PASS`. The scenario exists, and its mechanics were dry-run on the host with the sensor taken out (no BPF loaded). The daemon was ready on its `ipc: serving` line, the session registered, the hook's two payloads landed (`1 tool call`), the summary parsed, and with no sensor the verdict was the expected `FAIL … did not meet` with the WAL head. The declarations in that WAL carry `ts=21993712683941`, the boot clock, which shows point 1 end to end through the real binaries. Found by the dry run and fixed: the binary path inside the agent shell was unquoted, so a path with a space split.
+
+*Corrected during implementation:* step 3 below planned `cargo xtask seal-trace … --out` inside the guest. The guest has no cargo; `--with-dist` stages every workspace binary except `xtask` (`xtask/src/vm.rs`, `build_dist_static`). The scenario therefore runs `aisme-agentsim --to-trace`, which recovers the trace with the same `record::from_events` that `seal-trace` uses, and computes `attributed` as actions − tool calls − unattributed − ambiguous.
 
 **1. Challenge.** Attempt 3 spent a host sensor load to find a defect a guest could have found.
 `I-12` says kernel-touching tests run in disposable VMs, and the attribution join with the sensor
@@ -182,7 +199,9 @@ CHANGELOG.
 
 ## Point 5 — A session that fails to register is invisible
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented 2026-12-22.** `register` (`crates/aisme-cli/src/run.rs`) refuses, when `AISME_AGENTD_SOCKET` is set, both a connect failure and a refused registration. Run separately, because `cargo test` takes a single filter (*corrected:* the acceptance line below names two): `cargo test -p aisme-cli --test session -- explicit_socket` passes 1 and `-- no_socket_configured` passes 1, and neither skipped (`--nocapture` printed no `SKIP`). *Corrected:* a refused session leaves its empty cgroup until somebody removes it, exactly as the existing `--trap-openat` refusal does, because `aisme run` enters the cgroup before it registers; the tests remove it with `release`. `tools/reference-recording/rec.sh`'s smoke phase now removes the variable instead of pointing it at nothing. README *Monitor an agent* states the rule.
 
 **Decided 2026-12-22 by the owner:** option (a).
 
@@ -226,7 +245,9 @@ rule. CHANGELOG *Changed*.
 
 ## Point 6 — `aisme run` prints its banner on standard output
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented 2026-12-22.** The session line, the Landlock line and the `ended:` summary go to stderr. Every banner reader in `crates/aisme-cli/tests/session.rs` reads stderr: the helper `release`, the session-line lookup, and the four `ended:` lookups (six `release` call sites, not the four the plan counted). `nothing_to_run_is_refused_without_creating_a_session` checks for the session line on stderr, where its absence still means something. New: `the_supervised_commands_stdout_is_untouched`, where stdout is exactly `hi\n`. `cargo test -p aisme-cli`: all pass.
 
 **1. Challenge.** `run.rs:489` (`session … · scope … · cgroup …`), `run.rs:520` (`landlock: ABI …`)
 and the `… ended: N delivered …` line in `supervise` all use `println!`. A wrapper's own diagnostics
@@ -251,7 +272,9 @@ as above. Acceptance: `cargo test -p aisme-cli`, all pass.
 
 ## Point 7 — The daemon leaves its socket file behind
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented 2026-12-22.** `serve_with` records each bound socket's `(dev, ino)` in `BOUND`. On a clean exit, `ipc::remove_own_socket` removes the path only while it still names that socket; it is called from `finish`, which also prints point 2's line. `finish` was extracted because the additions pushed `run_slice` past clippy's 100-line limit, and the limit was kept. `cargo test -p aisme-agentd --test stop`: 4 passed, including `a_clean_exit_removes_its_own_socket_and_no_other`. Writing that test exposed point 14.
 
 **1. Challenge.** The daemon removes a stale socket when it binds (`ipc.rs:1324`), so it never trips
 over its own leftovers. But it does not remove the file when it exits. Attempt 2's race came from a
@@ -276,7 +299,9 @@ that one survives the exit. Acceptance: `cargo test -p aisme-agentd own_socket`,
 
 ## Point 8 — Inferred denials fill with `ps` reading other users' environments
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented 2026-12-22.** `docs/design/01_permission-model.md` §5.1 carries a *Shipped candidates* table, whose first row is this pattern with its figure. No code changes.
 
 **1. Challenge.** Attempt 3 recorded **1111 inferred denials in 289 s**, every one
 `/proc/<pid>/environ` with `errno=13`. They came from processes that load `libproc2` (`ps`,
@@ -306,7 +331,9 @@ owned by another uid"*, with this measurement as its evidence. It is recorded an
 
 ## Point 9 — Secret scanning is a gate step, and `.gitignore` names the files it refuses
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented 2026-12-22**, as the new task `F0.GATE.09` (plan row added, since task ids are append-only). `toolchain_steps` (`xtask/src/gate.rs`) runs `secret_scan` with `--staged` at level `commit`, and with `--history` and `--self-test` at level `pr`; exit 1 and exit 2 are both `FAIL`. `.gitignore` names the credential files by name. SECURITY.md and the tool's README say the gate runs it. `cargo test -p xtask the_secret_scan_step`: 1 passed. *Ordering note:* the plan put the planted-`.env` canary through the real hook after the commit; the unit test already plants one in a throwaway repository and sees the step fail, so the hook canary stays a post-commit check.
 
 **Decided 2026-12-22 by the owner:** GitHub's *non-provider patterns* stay off unless they are free. GitHub's documentation does not confirm that: its pages place generic patterns under *Secret Protection*, a paid product, and say availability *"depends on your plan"*. So they stay off. The alternative is parity in the local scanner, which runs earlier than GitHub's would. Of GitHub's ten generic patterns, `private-key` already matched the key formats and `url-with-password` the connection strings; `http-basic-auth-header` and `http-bearer-auth-header` were added to `tools/secret-scan` the same day, each with a planted sample in `--self-test`, which passes, and a canary that names the rule when broken.
 
@@ -354,7 +381,9 @@ push protection. CHANGELOG *Added*.
 
 ## Point 10 — ADR-11 records the attempts, and the last recording waits for point 4
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented 2026-12-22.** ADR-11 carries an *Amendment* that records attempts 2 and 3 with their causes (points 1, 2, 5, 7 and 14), the definition of a recording, and one final recording permitted only after point 4's `attribution: PASS`. `grep -c "attribution: PASS" docs/adr/11_*.md` → 1.
 
 **Decided 2026-12-22 by the owner:** amend ADR-11, as recommended in 2.
 
@@ -386,7 +415,9 @@ two attempts (the figures above) and the condition. The status line becomes *"Ac
 
 ## Point 11 — The final recording and the close of `F0.ASSET.02`
 
-**Estado:** AMPLIADO
+**Estado:** BLOQUEO
+
+**BLOQUEO:** point 4's `attribution: PASS` in a guest (ADR-11's amendment makes it the condition), then the recording itself, which needs the owner's `sudo` and a working session. The procedure in `tools/reference-recording/` is ready for it: its smoke phase removes `AISME_AGENTD_SOCKET` (point 5), its readiness is the `ipc: serving` line (point 14), and `seal-trace --out` serves a dry run (point 3).
 
 **Depends on:** points 1–4, and 10's decision.
 
@@ -413,6 +444,93 @@ not sealed.
 - `docs/20` points 9 and 10 closed.
 
 Then GATE F2.
+
+## Point 12 — An unknown parent erased a known one in the recorder
+
+**Estado:** IMPLEMENTADO
+
+**Emerged during implementation**, as a blocker for points 2 and 11.
+
+**1. Challenge.** `record::from_events` built its parent map with
+`parents.insert(event.tgid, event.ppid)`. A later event of the same process with `ppid = 0`
+therefore overwrote a parent an earlier event carried. Point 2's drain gives exactly such events,
+for a process that exited before `/proc` was asked.
+- **Harm today:** yes, once point 2 is in. A chain broken by one late unknown parent leaves the
+  rest of that process's actions unexplained.
+- **Bias:** conservative. It is an absence read as a value.
+- **Falsified by:** a recording where a process's events carry a known parent and then 0, and its
+  actions are still attributed.
+
+**2. Verification.** Safe: 0 is documented as "the producer did not have it" (`main.rs:185`).
+
+**3. Implementation.** The first non-zero parent seen for a `tgid` is kept, and a 0 never replaces
+it (`crates/aisme-agentsim/src/record.rs`, `from_events`).
+
+**4. Tests.** New: `an_unknown_parent_does_not_erase_a_known_one`. Without the change, `cat`'s
+link to the shell is cut and 1 action is attributed; with it, 3 are.
+`cargo test -p aisme-agentsim`: 30 passed.
+
+**5. Documentation.** The comment at the change. CHANGELOG *Fixed*.
+
+## Point 13 — `register`'s documentation is attached to `json_string`
+
+**Estado:** PENDIENTE
+
+**Emerged during implementation, not blocking, not implemented.**
+`crates/aisme-cli/src/run.rs`: the doc comment that explains `register` sits directly above
+`json_string` and ends in `json_string`'s own one-line summary, so rustdoc gives `register`'s text
+to the wrong function. Rule 5 forbids fixing it in passing.
+- **Harm today:** a reader of the generated docs is misled.
+- **Bias:** none on behaviour.
+- **Falsified by:** `cargo doc` showing `register`'s text on `register`.
+- **Fix:** move the block to above `fn register`, leaving `json_string` its own summary.
+
+## Point 14 — `ipc: serving` was printed before the socket was bound
+
+**Estado:** IMPLEMENTADO
+
+**Emerged during implementation**, as a blocker for points 4, 5 and 7, and for
+`tools/reference-recording`.
+
+**1. Challenge.** `main.rs` printed `ipc: serving <path>` and only then spawned the thread that
+binds the socket. Measured: a client that connected the moment it read the line got `NotFound`.
+After attempt 2, that line became the readiness signal everywhere: `rec.sh start`, the guest
+scenario, and point 7's own doctrine. With point 5, a client connecting in that window is
+refused.
+- **Harm today:** yes. It is a race on the exact signal adopted to remove a race.
+- **Bias:** optimistic. It says ready before it is.
+- **Falsified by:** a connection made immediately after the line succeeding, every time.
+
+**2. Verification.** Safe. The line moves to the serving thread, after `bind`, and keeps its exact
+text, so every reader keeps working.
+
+**3. Implementation.** `serve_with` (`crates/aisme-agentd/src/ipc.rs`) prints the line right after
+the bind. The two prints in `main.rs`, in the `--run` path and the standalone `--serve-ipc` path,
+are gone, with a comment saying who prints it.
+
+**4. Tests.** New: `the_serving_line_comes_after_the_bind`, in `crates/aisme-agentd/tests/stop.rs`:
+connect the moment the line is read; the connection succeeds. The second half of point 7's test
+failed with `NotFound` under the old order. `cargo test -p aisme-agentd --test stop`: 4 passed.
+
+**5. Documentation.** The comment at the print. `tools/reference-recording/README.md` already
+names the line as readiness, and that is now true. CHANGELOG *Fixed*.
+
+## Point 15 — Plan citations by line number drift, and only task-anchored ones are checked
+
+**Estado:** PENDIENTE
+
+**Emerged during implementation, not blocking, not implemented.** The plan grows, and every line
+added shifts what an informal `plan :NNNN` citation points at. `verify-docs` checks a citation that
+sits next to its task id (`` `F2.WS.02` row (`:1633`) ``). It does not check a bare `:1360`: 15 of
+those in `docs/10`, `docs/14`, `docs/15`, `docs/17`, ADR-10, STATE and CHANGELOG already pointed
+at `F0.GATE.05` instead of `F0.ASSET.02` before this plan ran. This plan's own inserts
+moved the 18 `:1370` citations, which were correct until then, and they were moved to `:1373` in
+the same change. The 12 anchored ones were moved too, and `verify-docs` confirmed them.
+- **Harm today:** a reader following a bare citation lands on the wrong row.
+- **Bias:** none on behaviour; misleading navigation.
+- **Falsified by:** a check that resolves every `plan :NNNN` and finds none stale.
+- **Fix, to choose:** cite rows by task id instead of line, or extend the `verify-docs` check to
+  bare `:NNNN` citations of the plan.
 
 ---
 

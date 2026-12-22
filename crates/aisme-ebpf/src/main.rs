@@ -184,8 +184,9 @@ fn observe_openat(ctx: &TracePointContext) -> Result<(), i32> {
     event.tgid = tgid;
     // `ppid` stays 0. A parent's tgid lives in `task_struct->real_parent`,
     // which needs `bpf_get_current_task` plus CO-RE against a vmlinux BTF —
-    // neither of which F2 loads. Ingest fills it from `/proc/<tgid>/status`
-    // (`F2.WS.02`), and 0 means "the producer did not have it": tgid 0 is
+    // neither of which F2 loads. The drain fills it from `/proc/<tgid>/stat`
+    // (`aisme-linux`'s `ParentCache`, `docs/22` point 2), and 0 means "the
+    // producer did not have it" — a process gone before the drain asked: tgid 0 is
     // `swapper` and can never be a real parent, so the sentinel is unambiguous.
     event.uid = bpf_get_current_uid_gid() as u32;
     event.kind = EventKind::FileOpen.into();

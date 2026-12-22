@@ -1,6 +1,6 @@
 # ADR-11 — Permit one re-record of the reference trace, under a write scope of `/`
 
-**Status**: Accepted · **Date**: 2026-12-22
+**Status**: Accepted, amended 2026-12-22 (see *Amendment*) · **Date**: 2026-12-22
 **Raised by**: the owner, on `docs/21` points 1 and 2 · **Supersedes**: ADR-10 · **Narrows**: `I-12`
 
 ## Context
@@ -18,7 +18,7 @@ repository, `~/.claude`, `~/.claude.json`, `/tmp` — refused **145 benign write
 - 6 pseudo-terminal allocations by this repository's own tests;
 - 28 writes to kernel interfaces and GPU nodes.
 
-Plan `:1370` requires a recording in which *"the agent is refused no write it would otherwise
+Plan `:1373` requires a recording in which *"the agent is refused no write it would otherwise
 make"*. Point 5's own falsifier was *"zero inferred denials"*, and it fired.
 
 Two facts make the scope irrelevant to what the fixture shows, and relevant only to how much the
@@ -54,9 +54,35 @@ Unchanged, and still the tripwire: `platform::probe()` and
 `--sensor`. **There is no third recording.** If this one fails, the next attempt needs this ADR
 superseded in turn.
 
+## Amendment — 2026-12-22, by the owner, on `docs/22` point 10
+
+Two loads were made under this decision, and neither produced a recording the fixture can use.
+
+- **Attempt 2: the session ran unregistered.** `aisme run` connected to a socket file an earlier
+  daemon had left, 0.4 s before the new daemon bound its own, warned on one stderr line that the
+  agent's full-screen interface erased, and ran unobserved: the WAL held 38 declarations and no
+  action. Two defects caused it, both closed by `docs/22`. The launcher took the file as
+  readiness (point 7), and the daemon's `ipc: serving` line was itself printed before the bind
+  (point 14). A named socket now also makes registration mandatory (point 5).
+- **Attempt 3: recorded, and unattributable.** 82 374 sensed opens and 95 declarations, which
+  `seal-trace` refused with 0 attributed. Sensor events carried the boot clock and declarations
+  wall-clock time (`docs/22` point 1), and no sensor event carried its parent process (point 2).
+  The WAL cannot be repaired, because the parents left with the processes.
+
+**A recording**, for this ADR, is a session the sensor observed **and** the recorder could
+attribute. By that definition neither attempt was one.
+
+**Permitted, and nothing more:** one final recording, by the mechanism and with the scope above,
+**only after** the guest scenario `tests/scenarios/f0_asset02_attribution.sh` prints
+`attribution: PASS` (`docs/22` point 4). From now on the host records and never discovers. The
+tripwire is unchanged: `platform::probe()` and
+`nothing_measured_means_no_bpf_load_is_attempted_on_the_host` are untouched, and no test, gate or
+hook passes `--sensor`. If the final recording fails, the next attempt needs this ADR superseded.
+The WALs of attempts 2 and 3 stay on the owner's machine and are never committed.
+
 ## Consequences
 
-**Good.** The fixture records an agent working as it does without AISME, as plan `:1370` specifies,
+**Good.** The fixture records an agent working as it does without AISME, as plan `:1373` specifies,
 and no code changes to get it.
 
 **Costs.** `I-12`'s exception is used twice instead of once, and the record says so. The re-recorded

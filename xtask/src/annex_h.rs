@@ -486,8 +486,9 @@ pub(crate) const COMMANDS: &[Command] = &[
         name: "seal-trace",
         owner: "F0.ASSET.02",
         phase: "F0",
-        // Not a gate member: it writes the fixture once, from the one recording
-        // ADR-10 permits. What checks the fixture afterwards is verify-docs.
+        // Not a gate member: it writes the fixture once, from the recording
+        // ADR-11 permits, or a scratch directory under `--out` (`docs/22`
+        // point 3). What checks the fixture afterwards is verify-docs.
         level: None,
     },
     Command {

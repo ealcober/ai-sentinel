@@ -49,7 +49,7 @@ header and no session). Two ways out:
   session its own scope crippled: 145 benign writes refused, including this repository's pty tests.
 - **(b) Seal the attempt as it is**, with its denials stated beside it.
 
-(b) contradicts the specification the fixture exists to meet: plan `:1370` says the recording is
+(b) contradicts the specification the fixture exists to meet: plan `:1373` says the recording is
 made *"so the agent is refused no write it would otherwise make"*, and the attempt refused 145.
 
 - **Harm today:** the loaded daemon is a sensor load the exception does not cover. No session is
@@ -64,7 +64,7 @@ then the loaded daemon is stopped (`rec.sh stop`), which detaches the sensor.
 **3. Implementation.**
 - Stop the daemon now: `bash rec.sh stop`.
 - Under (a), write `docs/adr/11_one-re-record-of-the-reference-trace.md` from `00_template.md`:
-  *Status* Accepted; *Supersedes* ADR-10; *Context* — the attempt, the table above, plan `:1370`'s
+  *Status* Accepted; *Supersedes* ADR-10; *Context* — the attempt, the table above, plan `:1373`'s
   sentence; *Decision* — everything ADR-10 and its amendment permit, plus **one** re-record with the
   scope set point 2 decides; the tripwire unchanged (`platform::probe()` and
   `nothing_measured_means_no_bpf_load_is_attempted_on_the_host` untouched, no test, gate or hook
@@ -95,7 +95,7 @@ commit; ADR-10 says it needs superseding first. Open: the owner's (a) or (b).
 own falsifier: *"a recording made under (a) carrying zero inferred denials"*. It carried 145. The
 falsifier fired, so the decision reopens on its own terms.
 
-What the fixture is for decides the set. Plan `:1370`: a real session, *observe-only*, perturbing
+What the fixture is for decides the set. Plan `:1373`: a real session, *observe-only*, perturbing
 nothing — the **correlation** gate's input, scored on attribution. The trace format carries no
 outcome (`crates/aisme-agentsim/src/trace.rs:94-103`: offset, action, `args_hash`, token,
 `declared_intent`), and the sensor sees **every** open in the session's cgroup whatever the scope.
@@ -153,7 +153,7 @@ The first must print all three and the second none: one run proves the set, the 
 check.
 
 **5. Documentation.** `docs/20` point 5 gains a line *"Reopened by its own falsifier: 145 inferred
-denials in the first attempt (`docs/21`). Decided <date> by the owner: <set>."*. Plan `:1370` is
+denials in the first attempt (`docs/21`). Decided <date> by the owner: <set>."*. Plan `:1373` is
 point 3's edit.
 
 **Closing paragraph.** Verified against the attempt's denial table, `trace.rs:94-103` (no outcome
@@ -165,7 +165,7 @@ which the smoke settles.
 
 **Estado:** AMPLIADO
 
-**1. Challenge.** Plan `:1370`: *"for the recording that scope covers the repository and the agent's
+**1. Challenge.** Plan `:1373`: *"for the recording that scope covers the repository and the agent's
 own state (`~/.claude`, `~/.claude.json`, `/tmp`), so the agent is refused no write it would otherwise
 make (`docs/20` point 5)"*. `docs/20` point 5 calls the same set *"the README's measured `--scope`
 set"*. The attempt falsifies both.
@@ -177,7 +177,7 @@ set"*. The attempt falsifies both.
 **2. Verification.** Clear. The new wording depends only on point 2's outcome, and it is written
 for both outcomes below.
 
-**3. Implementation.** Replace the sentence in plan `:1370` from *"`aisme run` still applies its
+**3. Implementation.** Replace the sentence in plan `:1373` from *"`aisme run` still applies its
 Landlock write scope, and for the recording that scope covers…"* through *"…(`docs/20` point 5)."*:
 - **Under A:** *"`aisme run` still applies its Landlock write scope, and for the recording that scope
   is `/`: the ruleset is loaded and refuses nothing the user's own permissions allow, so the recorded
@@ -194,7 +194,7 @@ the first attempt showed insufficient (`docs/21`)"*.
 
 **5. Documentation.** As above. CHANGELOG under *Changed*, one line.
 
-**Closing paragraph.** Verified against plan `:1370` and `docs/20:139-151`. No open item beyond
+**Closing paragraph.** Verified against plan `:1373` and `docs/20:139-151`. No open item beyond
 point 2's choice, which selects the wording.
 
 ## Point 4 — The README's scope advice does not let Claude Code save its state

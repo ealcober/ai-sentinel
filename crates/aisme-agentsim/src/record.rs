@@ -202,8 +202,15 @@ pub fn from_events(events: &[RawEvent]) -> Recorded {
     // first, because an action may name an ancestor that only appears later.
     let mut parents: BTreeMap<u32, u32> = BTreeMap::new();
     for event in events {
+        // A zero parent is "the producer did not have it", never a value: the
+        // sensor's drain leaves 0 for a process already gone, and that must not
+        // erase the parent an earlier event of the same process carried
+        // (`docs/22` point 12).
         if event.tgid != 0 {
-            parents.insert(event.tgid, event.ppid);
+            let known = parents.entry(event.tgid).or_insert(0);
+            if event.ppid != 0 {
+                *known = event.ppid;
+            }
         }
     }
 
@@ -616,6 +623,65 @@ mod tests {
         let mut event = declaration(tgid, ppid, ts_ns, toolcall_id);
         event.outcome = Outcome::Completed.into();
         event
+    }
+
+    /// **Sensor-shaped events are attributed through a tool's subprocess.**
+    ///
+    /// What the kernel sensor produces once ingest fills each event's parent
+    /// (`docs/22` point 2), on the boot clock the daemon's declarations share
+    /// (point 1): the tool is a shell under the agent, and the open comes from
+    /// a grandchild of the agent, two parent links away. The walk has to climb
+    /// both links before the hook's declaration — a sibling of the shell —
+    /// can explain it.
+    #[test]
+    fn sensor_shaped_events_are_attributed() {
+        // agent 100; hook 101 (child of 100); shell 102 (child of 100);
+        // cat 103 (child of 102), whose open is the action.
+        let events = vec![
+            declaration(101, 100, 1_000_000, 4),
+            open(102, 100, 1_100_000, "/bin/sh"),
+            open(103, 102, 1_200_000, "/etc/hostname"),
+            ended(104, 100, 1_300_000, 4),
+        ];
+        let recorded = from_events(&events);
+        let token = token_for(101, 1_000_000, 4);
+        let attributed = recorded
+            .trace
+            .entries
+            .iter()
+            .filter(|e| e.action != Action::ToolCall && e.correlation_token == token)
+            .count();
+        assert_eq!(
+            attributed, 2,
+            "both the shell's and its child's open belong to the declared call"
+        );
+    }
+
+    /// **An unknown parent does not erase a known one.**
+    ///
+    /// The sensor's drain gives an event `ppid = 0` when its process exited
+    /// before the drain asked `/proc` (`docs/22` point 2). A later such event of
+    /// a process whose parent an earlier event carried must not break the
+    /// chain: read as a value, it cut `cat`'s link to the shell and left both of
+    /// its opens unexplained.
+    #[test]
+    fn an_unknown_parent_does_not_erase_a_known_one() {
+        let events = vec![
+            declaration(101, 100, 1_000_000, 4),
+            open(102, 100, 1_100_000, "/bin/sh"),
+            open(103, 102, 1_200_000, "/etc/hostname"),
+            open(103, 0, 1_250_000, "/etc/passwd"),
+            ended(104, 100, 1_300_000, 4),
+        ];
+        let recorded = from_events(&events);
+        let token = token_for(101, 1_000_000, 4);
+        let attributed = recorded
+            .trace
+            .entries
+            .iter()
+            .filter(|e| e.action != Action::ToolCall && e.correlation_token == token)
+            .count();
+        assert_eq!(attributed, 3, "every open inside the call is attributed");
     }
 
     /// **A pre-tool hook explains its sibling's actions.**

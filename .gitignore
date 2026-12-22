@@ -68,6 +68,19 @@ bzImage
 .env
 .env.*
 !.env.example
+# Credential files by name, matching tools/secret-scan's RISKY_NAMES, so the index
+# never receives what the scanner would refuse (docs/22 point 9): agent-local
+# settings and MCP configs carry tokens, and the dotfiles below carry registry,
+# host and package-index credentials.
+settings.local.json
+.mcp.json
+.netrc
+.npmrc
+.pypirc
+id_rsa*
+id_dsa*
+id_ecdsa*
+id_ed25519*
 
 # Session runtime state. `.aisme/scope.toml` is the exception: it is a declared,
 # narrow-only input a repository may legitimately commit (plan F7.PS.07), so it

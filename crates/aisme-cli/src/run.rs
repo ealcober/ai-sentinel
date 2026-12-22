@@ -205,6 +205,12 @@ pub(crate) fn agentd_socket() -> String {
     std::env::var("AISME_AGENTD_SOCKET").unwrap_or_else(|_| "/run/aisme/agentd.sock".to_owned())
 }
 
+/// Whether the operator named the daemon's socket, which makes registration
+/// mandatory (`docs/22` point 5).
+fn socket_is_explicit() -> bool {
+    std::env::var_os("AISME_AGENTD_SOCKET").is_some()
+}
+
 /// Register the session with `agentd`, and keep the connection.
 ///
 /// **Every session registers, filtered or not**, and no descriptor travels on
@@ -218,7 +224,11 @@ pub(crate) fn agentd_socket() -> String {
 ///
 /// # Errors
 ///
-/// Only for a session that asked to be trapped. One that did not is warned and
+/// For a session that asked to be trapped, and for one whose operator named the
+/// daemon's socket in `AISME_AGENTD_SOCKET`: naming it says a daemon is meant to
+/// watch this session, and a session that runs unwatched after being told to be
+/// watched is a coverage gap nobody sees — a full-screen agent erases the one
+/// warning line at once (`docs/22` point 5). Any other session is warned and
 /// runs: refusing it would invent a new reason for `aisme run` to fail that it
 /// never had, and the cost of no daemon there is a directory left behind.
 /// One JSON string body, escaped.
@@ -255,11 +265,17 @@ fn register(
     use std::io::Write as _;
 
     let socket_path = agentd_socket();
+    let explicit = socket_is_explicit();
     let socket = match std::os::unix::net::UnixStream::connect(&socket_path) {
         Ok(socket) => socket,
         Err(e) if invocation.trap_openat => {
             return Err(format!(
                 "{socket_path}: {e} — --trap-openat needs aisme-agentd running"
+            ));
+        }
+        Err(e) if explicit => {
+            return Err(format!(
+                "AISME_AGENTD_SOCKET is set, so this session must be registered: {socket_path}: {e}"
             ));
         }
         Err(e) => {
@@ -332,6 +348,13 @@ fn register(
     if !reply.contains("\"accepted\"") {
         if invocation.trap_openat {
             return Err(format!("the daemon refused the session: {}", reply.trim()));
+        }
+        if explicit {
+            return Err(format!(
+                "AISME_AGENTD_SOCKET is set, so this session must be registered: \
+                 the daemon refused it: {}",
+                reply.trim()
+            ));
         }
         eprintln!(
             "aisme run: the daemon refused the registration: {} — \
@@ -485,8 +508,10 @@ pub fn run(args: &[String]) -> u8 {
         }
     };
     // Printed before the command starts. What the session did is `forensicd`'s
-    // to report.
-    println!(
+    // to report. On stderr, as every line of this wrapper's is: stdout belongs
+    // to the supervised command, so `aisme run -- cmd | jq` hands `jq` exactly
+    // what `cmd` wrote (`docs/22` point 6).
+    eprintln!(
         "session {id:016x} · scope {} · cgroup {}",
         invocation.scopes[0].display(),
         cgroup.display()
@@ -517,7 +542,7 @@ pub fn run(args: &[String]) -> u8 {
             }
         };
     match supervised.landlock_abi {
-        Some(abi) => println!(
+        Some(abi) => eprintln!(
             "landlock: ABI {abi} — writes are denied outside {}",
             invocation
                 .scopes
@@ -572,7 +597,7 @@ fn supervise(listener: &std::os::fd::OwnedFd, socket: &std::os::unix::net::UnixS
     if let Err(problem) = result {
         eprintln!("session {id:016x}: the notification loop stopped: {problem}");
     }
-    println!("session {id:016x} ended: {delivered} delivered, {denied} denied, {asked} asked");
+    eprintln!("session {id:016x} ended: {delivered} delivered, {denied} denied, {asked} asked");
 }
 
 #[cfg(test)]

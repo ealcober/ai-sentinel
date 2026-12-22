@@ -98,3 +98,110 @@ fn sigint_is_the_same_clean_stop() {
     let rest = stop(child, out, libc::SIGINT);
     assert!(rest.contains("run: stopped by signal after"), "{rest}");
 }
+
+/// A clean exit removes the socket this daemon bound, and only that one
+/// (`docs/22` point 7).
+///
+/// A file left behind reads as a ready daemon to anyone polling for it — a
+/// real recording ran unregistered because a script did. The second half is
+/// the guard that makes removal safe: a different socket now at the same path,
+/// as a newer daemon would leave it, survives the exit.
+#[test]
+fn a_clean_exit_removes_its_own_socket_and_no_other() {
+    let dir = std::env::temp_dir().join(format!("aisme-own-socket-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = dir.join("a.sock");
+
+    // Its own socket: bound, served, removed at the end of a bounded run.
+    let status = Command::new(env!("CARGO_BIN_EXE_aisme-agentd"))
+        .arg("--run")
+        .arg(&dir)
+        .arg("--serve-ipc")
+        .arg(&socket)
+        .args(["--ticks", "200"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(!socket.exists(), "the daemon left its own socket behind");
+
+    // Somebody else's: the path is re-bound mid-run, and that socket stays.
+    let mut child = Service(
+        Command::new(env!("CARGO_BIN_EXE_aisme-agentd"))
+            .arg("--run")
+            .arg(&dir)
+            .arg("--serve-ipc")
+            .arg(&socket)
+            .args(["--ticks", "3000"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut out = BufReader::new(child.0.stdout.take().unwrap());
+    let mut line = String::new();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !line.starts_with("ipc: serving") {
+        line.clear();
+        assert!(
+            out.read_line(&mut line).unwrap() > 0,
+            "the daemon exited before serving"
+        );
+        assert!(Instant::now() < deadline, "no `ipc: serving` line");
+    }
+    std::fs::remove_file(&socket).unwrap();
+    let newer = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let status = child.0.wait().unwrap();
+    assert!(status.success());
+    assert!(
+        socket.exists(),
+        "the daemon removed a socket it did not bind"
+    );
+    drop(newer);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `ipc: serving` is said after the bind: a client that connects the moment it
+/// reads the line is answered (`docs/22` point 14).
+///
+/// Printed ahead of the bind, the line pointed a client at a socket that did
+/// not exist yet — measured, `NotFound` on the first connection — and it is the
+/// line every launcher here waits for.
+#[test]
+fn the_serving_line_comes_after_the_bind() {
+    let dir = std::env::temp_dir().join(format!("aisme-serving-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = dir.join("a.sock");
+    let mut child = Service(
+        Command::new(env!("CARGO_BIN_EXE_aisme-agentd"))
+            .arg("--run")
+            .arg(&dir)
+            .arg("--serve-ipc")
+            .arg(&socket)
+            .args(["--ticks", "3000"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut out = BufReader::new(child.0.stdout.take().unwrap());
+    let mut line = String::new();
+    while !line.starts_with("ipc: serving") {
+        line.clear();
+        assert!(
+            out.read_line(&mut line).unwrap() > 0,
+            "the daemon exited before serving"
+        );
+    }
+    let connected = std::os::unix::net::UnixStream::connect(&socket);
+    assert!(
+        connected.is_ok(),
+        "the line said serving and the socket did not answer: {connected:?}"
+    );
+    drop(connected);
+    drop(child);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -20,7 +20,7 @@ Run as your own user, one phase at a time:
 | `start` | Installs the intent hook in `~/.claude/settings.json` (backup kept), and starts `aisme-agentd --run --sensor` as your uid with ambient `CAP_BPF`, `CAP_PERFMON` and `CAP_DAC_READ_SEARCH`. It waits for the daemon's own `ipc: serving` line, never for the socket file, which an earlier daemon may have left behind | `sudo` once |
 | `session` | `aisme run --scope / -- claude` in the repository, with `started` and `stopped` stamped around it, so `wallclock_seconds` is the session's | none |
 | `stop` | Stops the daemon, removes the hook (the settings file returns to its backup), and summarises the WAL from a copy, since `aisme-forensicd --tail` advances a cursor | none |
-| `seal [model]` | `cargo xtask seal-trace` with the pinned commit, the agent's version and the session's wall-clock time. It refuses a trace with nothing attributed | none |
+| `seal [model]` | `cargo xtask seal-trace` with the pinned commit, the agent's version and the session's wall-clock time. It refuses a trace with nothing attributed. `seal-trace --out <dir>` seals into a scratch directory instead of the fixture, which is what a dry run uses | none |
 
 `REC`, `BIN`, `SENSOR=0` and `SESSION_CMD` are overridable for a dry run. `SENSOR=0` starts the
 daemon with no sensor and no `sudo`, and `SESSION_CMD` replaces the interactive `claude`. A dry run

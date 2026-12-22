@@ -18,8 +18,9 @@ fn aisme() -> Command {
 /// The product does not do this in F2: `exec` has no after, and releasing the
 /// cgroup belongs to whoever outlives the session (`docs/09` point 6). The
 /// tests own their mess in the meantime.
-fn release(stdout: &str) {
-    if let Some(dir) = stdout
+/// The session line is on **stderr** (`docs/22` point 6), so callers pass that.
+fn release(stderr: &str) {
+    if let Some(dir) = stderr
         .lines()
         .find(|l| l.starts_with("session "))
         .and_then(|l| l.rsplit("cgroup ").next())
@@ -75,14 +76,14 @@ fn the_supervised_child_runs_inside_the_session_cgroup() {
         .output()
         .expect("aisme run");
     let stdout = String::from_utf8_lossy(&out.stdout);
-    release(&stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    release(&stderr);
     assert!(
         stdout.contains("/aisme-"),
-        "the child's cgroup is not the session's: {stdout}\nstderr: {}",
-        String::from_utf8_lossy(&out.stderr)
+        "the child's cgroup is not the session's: {stdout}\nstderr: {stderr}"
     );
     // And the line printed before `exec` names the same session.
-    let session = stdout
+    let session = stderr
         .lines()
         .find(|l| l.starts_with("session "))
         .expect("the summary line");
@@ -105,14 +106,14 @@ fn the_exit_status_is_the_childs() {
         .args(["run", "--", "sh", "-c", "exit 3"])
         .output()
         .expect("aisme run");
-    release(&String::from_utf8_lossy(&out.stdout));
+    release(&String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(3));
 
     let out = aisme()
         .args(["run", "--", "true"])
         .output()
         .expect("aisme run");
-    release(&String::from_utf8_lossy(&out.stdout));
+    release(&String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(0));
 }
 
@@ -127,10 +128,71 @@ fn a_command_that_cannot_be_exec_ed_is_named() {
         .args(["run", "--", "/nonexistent/aisme/binary"])
         .output()
         .expect("aisme run");
-    release(&String::from_utf8_lossy(&out.stdout));
+    release(&String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(127));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("/nonexistent/aisme/binary"), "{stderr}");
+}
+
+/// A socket the operator named, with nobody listening, refuses the session
+/// rather than running it unwatched (`docs/22` point 5).
+///
+/// The shape is the one a real recording hit: a socket file an earlier daemon
+/// left behind, connected 0.4 s before the new daemon bound its own. The session
+/// ran unregistered for seven minutes, and its one warning line was erased by
+/// the agent's full-screen interface.
+#[test]
+fn an_explicit_socket_that_does_not_answer_refuses_the_session() {
+    if !delegation_available() {
+        eprintln!("SKIP: this host does not delegate a cgroup subtree to us");
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("aisme-stale-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let socket = dir.join("a.sock");
+    // Bound and dropped: the file stays, the listener does not.
+    drop(std::os::unix::net::UnixListener::bind(&socket).expect("bind"));
+    let marker = dir.join("ran");
+
+    let out = aisme()
+        .env("AISME_AGENTD_SOCKET", &socket)
+        .args(["run", "--", "touch"])
+        .arg(&marker)
+        .output()
+        .expect("aisme run");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    release(&stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains("AISME_AGENTD_SOCKET is set"),
+        "the refusal names its reason: {stderr}"
+    );
+    assert!(!marker.exists(), "the command ran unwatched");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With no socket configured and no daemon at the default path, a session
+/// that asked for no trap is still warned and runs, as it always did.
+#[test]
+fn no_socket_configured_still_warns_and_runs() {
+    if !delegation_available() {
+        eprintln!("SKIP: this host does not delegate a cgroup subtree to us");
+        return;
+    }
+    if std::path::Path::new("/run/aisme/agentd.sock").exists() {
+        eprintln!("SKIP: a daemon serves the default socket on this host");
+        return;
+    }
+    let out = aisme()
+        .env_remove("AISME_AGENTD_SOCKET")
+        .args(["run", "--", "true"])
+        .output()
+        .expect("aisme run");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    release(&stderr);
+    assert_eq!(out.status.code(), Some(0), "stderr: {stderr}");
+    assert!(stderr.contains("unregistered"), "it was warned: {stderr}");
 }
 
 /// Usage errors happen before anything is created.
@@ -140,9 +202,44 @@ fn nothing_to_run_is_refused_without_creating_a_session() {
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("nothing to run"), "{stderr}");
+    // The session line is on stderr (`docs/22` point 6), so that is where its
+    // absence is checked.
     assert!(
-        String::from_utf8_lossy(&out.stdout).is_empty(),
-        "a refused invocation printed a session line"
+        !stderr.lines().any(|l| l.starts_with("session ")),
+        "a refused invocation printed a session line: {stderr}"
+    );
+    assert!(String::from_utf8_lossy(&out.stdout).is_empty());
+}
+
+/// The supervised command's stdout is exactly what the command wrote: the
+/// wrapper's own lines are on stderr, so `aisme run -- cmd | jq` hands `jq`
+/// nothing else (`docs/22` point 6).
+#[test]
+fn the_supervised_commands_stdout_is_untouched() {
+    if !delegation_available() {
+        eprintln!("SKIP: this host does not delegate a cgroup subtree to us");
+        return;
+    }
+    let scope = std::env::temp_dir().join(format!("aisme-stdout-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&scope);
+    let out = aisme()
+        .env_remove("AISME_AGENTD_SOCKET")
+        .args(["run", "--scope"])
+        .arg(&scope)
+        .args(["--", "echo", "hi"])
+        .output()
+        .expect("aisme run");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    release(&stderr);
+    let _ = std::fs::remove_dir_all(&scope);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "hi\n",
+        "stderr: {stderr}"
+    );
+    assert!(
+        stderr.lines().any(|l| l.starts_with("session ")),
+        "the session line moved somewhere other than stderr: {stderr}"
     );
 }
 
@@ -263,9 +360,8 @@ fn a_grandchild_of_the_session_is_supervised() {
     let _ = server.kill();
     let _ = server.wait();
 
-    let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    release(&stdout);
+    release(&stderr);
 
     // **The assertion is the reason, not the count.** A denial reading *"the
     // supervisor could not open it"* is an `ENOENT` — `cat` probing for locale
@@ -278,7 +374,7 @@ fn a_grandchild_of_the_session_is_supervised() {
         !stderr.contains("the path argument could not be read"),
         "a grandchild's path could not be read, which is the defect this fixes:\n{stderr}"
     );
-    let summary = stdout
+    let summary = stderr
         .lines()
         .find(|l| l.contains("ended:"))
         .unwrap_or_default()
@@ -359,7 +455,7 @@ fn a_hook_declares_from_inside_a_supervised_session_and_every_declaration_lands(
         .args(["--trap-openat", "--", "/bin/sh", "-c", &script])
         .output()
         .expect("aisme run");
-    release(&String::from_utf8_lossy(&out.stdout));
+    release(&String::from_utf8_lossy(&out.stderr));
 
     // The daemon writes the WAL from its own loop; give it a tick to land.
     std::thread::sleep(std::time::Duration::from_millis(500));
@@ -513,7 +609,7 @@ fn a_session_can_still_write_the_agent_configuration_its_host_executes() {
             .arg(&target)
             .output()
             .expect("aisme run");
-        release(&String::from_utf8_lossy(&out.stdout));
+        release(&String::from_utf8_lossy(&out.stderr));
         if target.exists() {
             writable.push(relative);
         }
@@ -621,9 +717,9 @@ fn enforcement_does_not_move_when_the_agent_disables_its_own_approvals() {
             .arg(scope.join(name))
             .output()
             .expect("aisme run");
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        release(&stdout);
-        let summary = stdout
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        release(&stderr);
+        let summary = stderr
             .lines()
             .find(|l| l.contains("ended:"))
             .unwrap_or_default()
@@ -725,9 +821,9 @@ fn a_denial_the_filter_does_not_trap_wakes_nobody() {
             .arg(target)
             .output()
             .expect("aisme run");
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        release(&stdout);
-        let summary = stdout
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        release(&stderr);
+        let summary = stderr
             .lines()
             .find(|l| l.contains("ended:"))
             .unwrap_or_default()
@@ -790,14 +886,13 @@ fn a_session_is_supervised_at_depth() {
     let _ = server.kill();
     let _ = server.wait();
 
-    let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
-    release(&stdout);
+    release(&stderr);
     assert!(
         !stderr.contains("the path argument could not be read"),
         "a path could not be read at depth, which is the defect this fixes:\n{stderr}"
     );
-    let summary = stdout
+    let summary = stderr
         .lines()
         .find(|l| l.contains("ended:"))
         .unwrap_or_default()
@@ -885,8 +980,7 @@ fn the_supervisor_is_not_confined_by_what_it_applies_to_the_child() {
     let _ = server.wait();
     let _ = std::fs::remove_dir_all(&scope);
 
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    release(&stdout);
+    release(&String::from_utf8_lossy(&out.stderr));
     assert!(
         out.status.success(),
         "a read outside the scope failed, so the supervisor could not perform it: {}",

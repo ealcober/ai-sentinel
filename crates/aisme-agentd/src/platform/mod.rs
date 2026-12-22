@@ -215,7 +215,11 @@ pub fn requested_sensor() -> std::io::Result<(Box<dyn Sensor>, std::sync::Arc<Se
     let watch = bpf
         .sessions()
         .ok_or_else(|| std::io::Error::other("--sensor: started, but has no session map"))?;
-    Ok((Box::new(bpf), std::sync::Arc::new(SessionSensor(watch))))
+    let parents = bpf.parent_counts();
+    Ok((
+        Box::new(bpf),
+        std::sync::Arc::new(SessionSensor(watch, parents)),
+    ))
 }
 
 /// Off Linux there is no kernel sensor to ask for.
@@ -237,13 +241,37 @@ pub fn requested_sensor() -> std::io::Result<(Box<dyn Sensor>, std::sync::Arc<Se
 /// kernel. **Proven in a guest** (6.8, `tests/scenarios/f2_ws11_inferred_denial.sh`),
 /// by the strongest test available — if the two differed, no session event would
 /// arrive at all (`docs/19`, register). No host test can, since one would load BPF.
-pub struct SessionSensor(#[cfg(target_os = "linux")] aisme_linux::SessionWatch);
+pub struct SessionSensor(
+    #[cfg(target_os = "linux")] aisme_linux::SessionWatch,
+    /// How many sensed events the drain gave a parent, read at the end of a
+    /// run (`docs/22` point 2).
+    #[cfg(target_os = "linux")]
+    Option<std::sync::Arc<aisme_linux::ParentCounts>>,
+);
 
 impl SessionSensor {
     /// The id a session cgroup is watched by.
     fn id_of(cgroup: &str) -> std::io::Result<u64> {
         use std::os::unix::fs::MetadataExt as _;
         std::fs::metadata(cgroup).map(|m| m.ino())
+    }
+
+    /// The parent-fill line for the run summary (`docs/22` point 2): how many
+    /// sensed events were given their parent, and how many could not be because
+    /// the process had exited before the drain asked. `None` with no sensor.
+    #[must_use]
+    pub fn parents_report(&self) -> Option<String> {
+        #[cfg(target_os = "linux")]
+        let report = self.1.as_ref().map(|counts| {
+            let (filled, unknown) = counts.snapshot();
+            format!(
+                "sensor: {filled} event(s) given their parent from /proc, {unknown} without one \
+                 (the process had exited before the drain)"
+            )
+        });
+        #[cfg(not(target_os = "linux"))]
+        let report = None;
+        report
     }
 
     /// Stop watching the cgroup whose id is `id`.
@@ -267,6 +295,45 @@ impl crate::ipc::SessionObserver for SessionSensor {
             let _ = (id, session_id);
             Err("this build has no kernel sensor".to_owned())
         }
+    }
+}
+
+/// Nanoseconds on the boot clock, the one every event on the stream carries
+/// (`docs/22` point 1).
+///
+/// The kernel sensor stamps `bpf_ktime_get_boot_ns()`, which is
+/// `CLOCK_BOOTTIME`, and correlation compares a declaration's time with the
+/// actions around it. The daemon's own events — declarations and supervised
+/// opens — therefore read the same clock, or no comparison across producers
+/// means anything: measured, a wall-clock declaration is never "before" a
+/// boot-clock action, and a real session attributed 0 of 82 374 opens.
+///
+/// 0 when the clock cannot be read: the documented "no timestamp", which
+/// sorts first.
+#[must_use]
+pub fn boot_ns() -> u64 {
+    #[cfg(target_os = "linux")]
+    {
+        let mut ts = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `ts` is ours, writable, and outlives the call; the clock id
+        // is a constant the kernel defines.
+        if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &raw mut ts) } != 0 {
+            return 0;
+        }
+        let secs = u64::try_from(ts.tv_sec).unwrap_or(0);
+        let nanos = u64::try_from(ts.tv_nsec).unwrap_or(0);
+        secs.saturating_mul(1_000_000_000).saturating_add(nanos)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        // No kernel sensor on this platform, so no other producer to agree
+        // with: wall-clock time keeps declarations ordered among themselves.
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX))
     }
 }
 

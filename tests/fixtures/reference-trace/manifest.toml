@@ -14,17 +14,20 @@
 # content; until it is sealed, the directory holds the schema only.
 
 schema = 1
-version = "0.0.0"
-entry_count = 0
-sha256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"   # the empty string: not recorded yet
-produced_by = "`aisme run` in observe-only mode (F2.WS.08), recorded by F0.ASSET.02"
+version = "1.0.0"
+entry_count = 65554
+sha256 = "52bba844c6efcaf9c5a3eb8e48872ffb85d840eb3433952d20b7243584e9087d"
+produced_by = "aisme run under aisme-agentd --run --sensor (ADR-14, by ADR-11's mechanism), with the declaration hook; sealed by cargo xtask seal-trace"
 licence = "Apache-2.0"   # tests/ per LICENSE.md
 provenance = "a real Claude Code session on this repository — an actual working session, not a script"
 consent_basis = "the repository owner's own machine and own session"
 
 # Filled in when the recording happens. Empty strings mean "not recorded yet";
 # verify-docs requires them to be non-empty once entry_count > 0.
-agent = ""
-model = ""
-repository_commit = ""
-wallclock_seconds = 0
+agent = "Claude Code 2.1.356"
+model = "opus"
+repository_commit = "197e589aee9c06ccba9d24084270267c6baaadb3"
+wallclock_seconds = 252
+attributed = 14774
+ambiguous = 7963
+unattributed = 42779

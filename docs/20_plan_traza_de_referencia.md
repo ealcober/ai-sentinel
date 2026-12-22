@@ -247,7 +247,10 @@ the check is enforced rather than remembered.
 
 ## Point 9 — The recording
 
-**Estado:** PENDIENTE
+**Estado:** IMPLEMENTADO
+
+**Sealed 2026-12-22**, attempt 5 under ADR-14 (`docs/22` point 11): 65 554 actions over 38 tool
+calls, 14 774 attributed, 7 963 ambiguous, 42 779 unattributed, 0 events dropped in the kernel.
 
 The first attempt was discarded on 2026-12-22 for 145 inferred denials. The re-record follows ADR-11, and `docs/21` points 2 and 7 change its scope and its summary. The re-record's second attempt ran unregistered and its third recorded 82 374 opens that the recorder cannot attribute; `docs/22` holds the fixes, and its point 4 — the join proven in a guest — now precedes any host recording. The procedure lives in `tools/reference-recording/`.
 
@@ -274,13 +277,17 @@ ambiguous. The rest is unattributed by rule: the MCP servers Claude Code starts 
 process alone opened 18 971 files), the agent's own in-process tools and housekeeping (8 135), and
 the hooks and their shells (432).
 
+**Measured, attempt 5** (`docs/22` point 11): the same shape. 23 051 opens by the agent's children
+while a call was in flight, 26 236 while none was (18 971 from the MCP server started at launch),
+8 819 the agent's own.
+
 ## Point 10 — Closing
 
-**Estado:** PENDIENTE
+**Estado:** IMPLEMENTADO
 
-- ADR-10: marked **expired** in the commit that lands the fixture, as its follow-up requires, with
-  its last two follow-ups ticked.
-- `docs/ai/invariants.md`: `I-12` links to ADR-10.
+- ADR-10 and ADR-11: marked **expired** in the commit that lands the fixture, with their follow-ups
+  ticked; ADR-14, which made the recording, is marked **spent**.
+- `docs/ai/invariants.md`: `I-12` links to ADR-10, ADR-11 and ADR-14.
 - `docs/ai/STATE.md`: `F0.ASSET.02` moves to Done, and the *Blocked* entry is removed.
 - `docs/CHANGELOG.md`: one line.
 - Then GATE F2 is owed only its own run.

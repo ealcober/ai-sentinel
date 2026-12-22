@@ -1,6 +1,6 @@
 # ADR-11 — Permit one re-record of the reference trace, under a write scope of `/`
 
-**Status**: Accepted, amended 2026-12-22 (see *Amendment*); **superseded by ADR-14** for one further recording (attempt 5) · **Date**: 2026-12-22
+**Status**: **Expired** 2026-12-22 with the fixture (ADR-14, attempt 5); accepted, amended 2026-12-22 (see *Amendment*); **superseded by ADR-14** for one further recording (attempt 5) · **Date**: 2026-12-22
 **Raised by**: the owner, on `docs/21` points 1 and 2 · **Supersedes**: ADR-10 · **Narrows**: `I-12`
 
 ## Context
@@ -99,10 +99,10 @@ none.
 
 ## Follow-up actions
 
-- [ ] The smoke run of Decision 3, its output recorded in `docs/21` point 2. (`F0.ASSET.02`)
-- [ ] The re-record and `cargo xtask seal-trace` into `tests/fixtures/reference-trace/`. (`F0.ASSET.02`)
-- [ ] Mark this ADR **expired** on the commit that lands the fixture.
-- [ ] `docs/ai/invariants.md`: link `I-12` to this ADR.
+- [x] The smoke run of Decision 3, its output recorded in `docs/21` point 2: `SMOKE PASS` before attempts 4 and 5. (`F0.ASSET.02`)
+- [x] The re-record and `cargo xtask seal-trace` into `tests/fixtures/reference-trace/`: attempt 5, under ADR-14, sealed 2026-12-22. (`F0.ASSET.02`)
+- [x] Mark this ADR **expired** on the commit that lands the fixture.
+- [x] `docs/ai/invariants.md`: link `I-12` to this ADR.
 
 ## Sources
 

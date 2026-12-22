@@ -43,6 +43,7 @@ Re-entrancy deadlock. *Test: `T4.3.05`.*
 
 **I-12 — No kernel-touching test ever runs on a host OS.**
 Snapshot-restored disposable VMs only, for every developer and every local gate run (`I-27`).
+The one exception is the reference-trace recording, made on the owner's host under `ADR-10`, `ADR-11` and `ADR-14` (`docs/adr/`); all three are spent, and another host load needs a new ADR.
 
 **I-13 — The Windows minifilter contains no business logic.** *(INACTIVE — deferred by ADR-02; specification in plan Annex F.)*
 Filtering, lookup and message passing only. Target < 3,000 LoC. All intelligence lives in the Rust daemon. (Finding `H-14`.)

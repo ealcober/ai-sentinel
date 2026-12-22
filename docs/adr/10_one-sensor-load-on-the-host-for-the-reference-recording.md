@@ -1,6 +1,6 @@
 # ADR-10 — Load the sensor once on the owner's host, for the reference recording only
 
-**Status**: Superseded by ADR-11 (one re-record, 2026-12-22); accepted, amended 2026-12-22 (see *Amendment*) · **Date**: 2026-09-15
+**Status**: **Expired** 2026-12-22 with the fixture (ADR-14, attempt 5); superseded by ADR-11 (one re-record, 2026-12-22); accepted, amended 2026-12-22 (see *Amendment*) · **Date**: 2026-09-15
 **Raised by**: the owner, on `docs/15` point 2 · **Narrows**: `I-12`
 
 ## Context
@@ -133,7 +133,7 @@ and re-recording in a guest if one ever becomes able to host a session. What kee
       dereferences. It is not used and is recorded as an open question, not as a change: reading a
       copy the kernel made beats dereferencing a user pointer that can change or fault, and whether
       it is available below 7.1 decides whether it can ever be more than a fast path.
-- [ ] **First, and cheaper than the load:** read
+- [x] **Done, 2026-09-15 (the entry above). First, and cheaper than the load:** read
       `/sys/kernel/tracing/events/syscalls/sys_enter_openat/format` on this host and compare
       `filename`, `flags` and `mode` against the 24/32/40 the program compiles in
       (`crates/aisme-ebpf/src/main.rs:87`). Those offsets are an ABI detail of a **format file** and
@@ -161,11 +161,11 @@ and re-recording in a guest if one ever becomes able to host a session. What kee
       lacks it — and the load has just proved it does not. `probe()` does not measure the ring buffer
       (that is `F3.LD.01`'s), so the honest banner says *not measured*, not *absent*. Asserting an
       absence that was never established is the class of defect this project treats most seriously.
-- [ ] If `ACCEPTED`: record `tests/fixtures/reference-trace/` from one observe-only session, with the
+- [x] **Done, 2026-12-22, by ADR-14's attempt 5.** If `ACCEPTED`: record `tests/fixtures/reference-trace/` from one observe-only session, with the
       hook installed in `~/.claude/settings.json` and nowhere else. (`F0.ASSET.02`)
-- [ ] Mark this ADR **Superseded by nothing — expired** on the commit that lands the fixture, so the
+- [x] Mark this ADR **Superseded by nothing — expired** on the commit that lands the fixture, so the
       exception is visibly closed rather than silently standing.
-- [ ] `docs/ai/invariants.md`: link `I-12` to this ADR, so the invariant and its one exception are
+- [x] `docs/ai/invariants.md`: link `I-12` to this ADR, so the invariant and its one exception are
       read together.
 
 ## Sources

@@ -446,9 +446,13 @@ two attempts (the figures above) and the condition. The status line becomes *"Ac
 
 ## Point 11 — The final recording and the close of `F0.ASSET.02`
 
-**Estado:** BLOQUEO
+**Estado:** IMPLEMENTADO
 
-**BLOQUEO:** point 4's `attribution: PASS` in a guest (ADR-11's amendment makes it the condition), then the recording itself, which needs the owner's `sudo` and a working session. The procedure in `tools/reference-recording/` is ready for it: its smoke phase removes `AISME_AGENTD_SOCKET` (point 5), its readiness is the `ipc: serving` line (point 14), and `seal-trace --out` serves a dry run (point 3).
+**Sealed 2026-12-22**, attempt 5 under ADR-14: `PASS seal-trace: 65554 entries (38 tool calls) ·
+attributed 14774 · ambiguous 7963 · unattributed 42779 · sha256 52bba844c6efcaf9c5a3eb8e48872ffb85d840eb3433952d20b7243584e9087d`,
+the same hash as the dry seal. The procedure is `tools/reference-recording/`: its smoke phase
+removes `AISME_AGENTD_SOCKET` (point 5), its readiness is the `ipc: serving` line (point 14), and
+`seal-trace --out` serves a dry run (point 3).
 
 **Depends on:** points 1–4, and 10's decision. **Since attempt 4, also on points 28–31.**
 
@@ -494,6 +498,24 @@ The first `seal` failed: `OutOfOrder { line: 24059 }`. The WAL is not in time or
 format is (point 38). A dry seal into a scratch directory then passed, with sha256 `52bba844…`.
 The fixture is the real `seal` of this WAL.
 
+**The sealed fixture, read before committing:** `trace.txt` is 65 563 lines and 4 064 602 bytes;
+`grep -c /`, the owner's user name and `home` each give 0; its intents are `Bash` 34 and `Read` 4.
+The manifest carries `agent = "Claude Code 2.1.356"`, `model = "opus"`, `repository_commit =
+"197e589…"`, `wallclock_seconds = 252` and the three counts. `seal`'s hash is
+`assets::content_hash` (each file's path, a NUL, then its bytes, `manifest.toml` excluded), so it
+differs from the file's plain `sha256sum` by design.
+
+**Measured against the prediction:**
+- the session registered; `FileOpen` 65 516, in the tens of thousands; `attributed` > 0; `0
+  without one`; no Landlock denial under `--scope /`: all held;
+- *"the majority of actions inside tool calls"* did not hold, as in attempt 4 (see *Fallen
+  claims*). Split from the WAL by a read-only script: 23 051 opens by the agent's children while a
+  call was in flight, 26 236 by them while none was, 8 819 the agent's own, and 7 410 from
+  processes outside the agent's subtree. Of the 26 236, 18 971 come from one child, the MCP server
+  Claude Code starts at launch (the same count as attempt 4);
+- all 14 774 attributed opens belong to the 34 `Bash` calls and none to the 4 `Read` calls, which
+  Claude Code runs inside its own process. Point 40 reads this.
+
 **Procedure:** `tools/reference-recording/` as its README states: `pin`, `smoke`, `start`,
 `session`, `stop`, `seal`.
 
@@ -510,8 +532,8 @@ not sealed.
 
 **Closing**, one commit:
 - the fixture;
-- ADR-11 marked expired;
-- `I-12` linked to ADR-11 in `docs/ai/invariants.md`;
+- ADR-14 marked spent, and ADR-10 and ADR-11 expired;
+- `I-12` linked to all three in `docs/ai/invariants.md`;
 - STATE: `F0.ASSET.02` to Done;
 - CHANGELOG;
 - `docs/20` points 9 and 10 closed.
@@ -2344,6 +2366,37 @@ seal`: 7 passed. `verify-docs`: PASS.
   `Read` 4);
 - `grep -cE "/|ealcober|home|@"` gives 0;
 - the manifest holds the agent, model, commit, duration and counts.
+## Point 40 — The in-flight rule can credit a call with a helper the agent spawns during it
+
+**Estado:** PENDIENTE
+
+**Emerged while reading attempt 5's attribution before committing the fixture.** Point 28's rule
+gives an action to the single in-flight call when the agent's child it descends from was born at or
+after the call's start. A process that Claude Code spawns for itself during a `Bash` call, such as a
+`git` query or a helper, meets the same condition and is credited to the call.
+
+- **Harm today:** none measured. The fixture's `attributed` count may include such opens, and
+  nothing consumes it yet. The correlation gate (§4.6) is the first consumer, in F3.
+- **Bias:** optimistic, the direction `F0.ASSET.02` row (`:1373`) refuses. A correlator that uses
+  the same time window would make the same error and score as right.
+- **Bounded by measurement**, attempt 5's WAL:
+  - excluding the MCP server born at launch, the agent's other children opened about 41 files per
+    second while no call was in flight (7 265 opens over 178.5 s);
+  - at that rate the 73.7 s of call windows would hold about 3 000 helper opens, a ceiling that
+    assumes helpers run as often during a call as between calls;
+  - the 4 `Read` windows, about 376 ms in all, would hold about 15 at that rate and hold 0. Read
+    runs inside `claude`, so any child attributed to it would have been a helper. The 0 points
+    toward fewer helpers during calls, but the window is too short to bound them.
+- **Falsified by:** a measurement that names the process behind each attributed open. The WAL
+  carries no command name, so it needs either the command name on the wire (`comm`, 16 bytes,
+  from `bpf_get_current_comm`) or a guest scenario where the agent spawns a helper during a call
+  and the count shows whether it was credited.
+
+**Recommended:** measure before the correlation gate scores against the fixture, not before it is
+committed. The WAL stays on the owner's machine, so a corrected rule re-derives the trace offline
+and the manifest's `version` moves, as for condition 2. The full challenge-ampliar pass comes
+with the next run on this plan.
+
 ---
 
 ## Order and measurements
@@ -2460,6 +2513,9 @@ seal`: 7 passed. `verify-docs`: PASS.
 - That an MCP server's work during an MCP tool call cannot be told apart from its own (point 28's
   `background` class). It is a reasoned limit, not measured on a session with MCP tool calls.
 - ~~Whether GitHub's *non-provider patterns* scanning is free for a public repository (point 9).~~ **Not confirmed** by GitHub's documentation, and so treated as not free; point 9 covers the patterns locally.
+- That Claude Code spawns no helper during a `Bash` call whose opens point 28's rule credits to
+  the call (point 40). Bounded, not measured: at most about 3 000 of the 14 774 at the idle rate,
+  and 0 in the 4 `Read` windows.
 - That no consumer of `ts_ns` reads it as epoch time (point 1). The `grep` in point 1's
   verification settles it before the change.
 

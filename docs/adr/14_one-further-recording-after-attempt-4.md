@@ -1,6 +1,6 @@
 # ADR-14 — Permit one further recording of the reference trace (attempt 5), on three measured conditions
 
-**Status**: Accepted · **Date**: 2026-12-22
+**Status**: Accepted; **spent** 2026-12-22, attempt 5 is sealed into `tests/fixtures/reference-trace/` · **Date**: 2026-12-22
 **Raised by**: the owner, on `docs/22` point 31 · **Supersedes**: ADR-11, for this recording only ·
 **Narrows**: `I-12`
 
@@ -69,8 +69,8 @@ guest shaped like the host.
 
 - [x] Condition 1: point 29's scenario: `attributed: 4010 of the tool's 4010`, `background 62`, `agent 11`, `dropped 0`, `attribution: PASS` (2026-12-22, ubuntu-24.04). Its burst did not stress the ring (`docs/22` point 36); condition 3 is the recording's own check.
 - [x] Condition 2: `discarded-4` re-processed offline: **10 858 attributed**, 1 001 ambiguous, 432 harness, 8 135 agent, 0 background (2026-12-22).
-- [ ] Attempt 5, and condition 3 at its `stop`.
-- [ ] On success, ADR-14 is marked spent, and `I-12` in `docs/ai/invariants.md` links it.
+- [x] Attempt 5, pinned at `197e589`: `rec.sh stop` shows `sensor: 0 event(s) dropped in the kernel` (condition 3), 65 589 events, 0 without a parent, 252 s. `seal`: `PASS seal-trace: 65554 entries (38 tool calls) · attributed 14774 · ambiguous 7963 · unattributed 42779 · sha256 52bba844…` (2026-12-22, `docs/22` points 11 and 38).
+- [x] ADR-14 is marked spent, and `I-12` in `docs/ai/invariants.md` links it.
 
 ## Sources
 

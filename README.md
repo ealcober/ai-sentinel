@@ -138,7 +138,7 @@ which is what the tests and gates use.
 
 Add `--sensor` to load the kernel sensor as well: every file open in each session, and every open
 refused with `EACCES` or `EPERM` — including the ones Landlock denies without telling anybody —
-recorded in the WAL. It needs root, or `CAP_BPF` and `CAP_PERFMON`, and the eBPF object built
+recorded in the WAL. It needs root, or `CAP_BPF`, `CAP_PERFMON` and `CAP_DAC_READ_SEARCH` — the last because tracefs is readable only by root, and without it the attach fails with `tracefs not found` — and the eBPF object built
 (`cargo xtask build-ebpf`) before the daemon was. Asked for, it either attaches or the daemon refuses
 to start; without it, the WAL holds declarations and supervised opens but no kernel events. A
 refused open is recorded as **inferred** from its errno, and never as a claim about who refused it.

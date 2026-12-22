@@ -332,8 +332,10 @@ ambiguous separately. The 85.6 % of turns with one tool call in flight attribute
 rest are marked rather than guessed — which is the principle `record.rs:34-40` already states: *"an
 unattributed action is visible, while a wrongly attributed one is not."*
 
-**Still the owner's**, and it is now one narrow question: whether `F0.ASSET.02` may be a fixture that
-states an ambiguous fraction rather than explaining every action.
+~~**Still the owner's**, and it is now one narrow question: whether `F0.ASSET.02` may be a fixture that
+states an ambiguous fraction rather than explaining every action.~~ **Answered yes by the owner on
+2026-12-22** (`docs/20` point 1): the manifest states `attributed`, `ambiguous` and `unattributed`,
+as plan `:1370` already says.
 
 **Re-planned from today's tree (2026-12-22): [`docs/20`](../20_plan_traza_de_referencia.md).** That
 question is its point 1, and it is no longer the only thing between here and the recording. Two

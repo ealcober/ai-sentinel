@@ -24,7 +24,9 @@ marked expired.
 
 ## Point 1 — The owner accepts a fixture with a stated ambiguous fraction
 
-**Estado:** BLOQUEO
+**Estado:** IMPLEMENTADO
+
+**Decided 2026-12-22 by the owner:** yes. STATE's *Blocked* entry now records it.
 
 **What.** `docs/ai/STATE.md` (*Blocked*, `F0.ASSET.02`) records this as the owner's one open
 question. Plan `:1370` already describes the answer as adopted — *"the manifest carries `attributed`,
@@ -43,7 +45,9 @@ stated beside it"* — and the code implements it. **The two documents disagree.
 
 ## Point 2 — What the recording loads is more than ADR-10 authorised
 
-**Estado:** BLOQUEO
+**Estado:** IMPLEMENTADO
+
+**Decided 2026-12-22 by the owner:** amend. Done: ADR-10 *Amendment*. Measured first (M1, `readelf -sW`, no load): the object carries `sys_enter_openat` **and** `sys_exit_openat`, so the falsification criterion below fired.
 
 **What.** ADR-10 authorises *"an observe-only tracepoint on `sys_enter_openat`"*, reached through
 `aisme-agentd --load-sensor`. Since `436cb7e` the object also carries `sys_exit_openat` and the
@@ -65,7 +69,10 @@ recording without it is not the sensor the product ships.
 
 ## Point 3 — The host kernel moved, and the tracepoint offsets were verified on the old one
 
-**Estado:** PENDIENTE
+**Estado:** IMPLEMENTADO
+
+**Measured 2026-12-22 (M2), as predicted:** on 7.2.15, `sys_enter_openat` has `filename = 24`,
+`flags = 32` and `mode = 40`, and `sys_exit_openat` has `ret = 16`. The recording may use this kernel.
 
 **What.** ADR-10's follow-up verified `filename`/`flags`/`mode` at **24/32/40** on **7.1.5**. The host
 now runs **7.2.15** (`uname -r`). The exit program reads `ret` at **16**
@@ -83,7 +90,18 @@ nonsense that looks like data."*
 
 ## Point 4 — A daemon run under `sudo` refuses the sessions and loses the declarations, silently
 
-**Estado:** PENDIENTE
+**Estado:** IMPLEMENTADO
+
+**Measured 2026-12-22 (M3), and resolved by option (a) with no code change.** M3a: as the user with
+ambient `CAP_BPF` + `CAP_PERFMON`, the daemon refused to start with `attach syscalls/sys_enter_openat:
+tracefs not found`. tracefs is root-only, and aya reports an unreadable tracefs as an absent one. M3b,
+adding `CAP_DAC_READ_SEARCH`: `sensor: attached`, `serving … for uid 1000`, `CapEff
+000000c000000004` (exactly bits 2, 38 and 39), the session registered with no `unregistered` line,
+its cgroup was released, and the WAL held **10 `FileOpen` and 1 `ToolCall`**. The daemon for the
+recording is therefore:
+`sudo setpriv --reuid=$(id -u) --regid=$(id -g) --init-groups --inh-caps=+bpf,+perfmon,+dac_read_search --ambient-caps=+bpf,+perfmon,+dac_read_search -- aisme-agentd --run <wal> --serve-ipc <sock> --sensor`.
+The sensor's attach error now names that cause (`cause_of`), and README, `main.rs:95` and the ADR-10
+amendment name the third capability.
 
 **What.** `--sensor` needs root or `CAP_BPF` + `CAP_PERFMON` in the daemon (handoff 05). The daemon
 takes its owner from **its own** uid, `Peer::from_current_uid()` (`crates/aisme-agentd/src/main.rs:273`,
@@ -116,7 +134,13 @@ without a word.
 
 ## Point 5 — "Observe-only" is not what `aisme run` does by default
 
-**Estado:** BLOQUEO
+**Estado:** IMPLEMENTADO
+
+**Decided 2026-12-22 by the owner:** option (a), scopes for the agent's own state. Done: plan `:1370`
+now says no policy and no trap are loaded and the write scope covers the agent's own state, which is
+the README's measured `--scope` set. **Not verified, and it goes to point 9's preconditions:** a
+working session *in this repository* also runs `cargo`, which takes a lock under `~/.cargo` even
+offline, so the set probably needs `--scope ~/.cargo` as well.
 
 **What.** Plan `:1370` and ADR-10 both say the recording is made *"in observe-only mode before any
 enforcement rule is loaded, so recording it perturbs nothing"*. But `aisme run` with no `--scope`
@@ -143,7 +167,9 @@ enforcement off is the kind of switch this product should not ship for a one-off
 
 ## Point 6 — One fixture cannot be both gates' input, as the plan wants
 
-**Estado:** BLOQUEO
+**Estado:** IMPLEMENTADO
+
+**Decided 2026-12-22 by the owner:** the proposal. The real recording is the correlation gate's input; the CPU gate replays `--emit-trace`. Done: plan `:1370` and §2.22 (c) say so.
 
 **What.** Plan `:1370` says *"the CPU gate and the correlation gate get one fixed, hashed input"*, and
 §2.22 (plan `:941`) says the CPU gate replays *"a recorded Claude Code trace: 200 tool calls/hour,
@@ -250,11 +276,12 @@ them. Their order of value:
 
 ## Register of claims not verified
 
-- **The socket is unreachable for a non-root user when the daemon runs as root.** This is inferred
-  from `ipc.rs:1326` (no `set_permissions`) and the default umask, not measured. M3 settles it.
-- **`CAP_BPF` + `CAP_PERFMON` are sufficient for `--sensor` with no root.** Handoff 05 states it; it
-  has never been run that way. M3 settles it.
-- **The format offsets are unchanged on 7.2.** This is the prediction of point 3, not a fact. M2
-  settles it.
+- **The socket is unreachable for a non-root user when the daemon runs as root.** Not measured, and
+  no longer needed: under option (a) the daemon runs as the user, so the question does not arise.
+- ~~**`CAP_BPF` + `CAP_PERFMON` are sufficient for `--sensor` with no root.**~~ **Falsified by M3a:**
+  `CAP_DAC_READ_SEARCH` is needed too, for tracefs.
+- ~~**The format offsets are unchanged on 7.2.**~~ **Verified by M2.**
+- **A session in this repository needs `--scope ~/.cargo` beside the README's set.** Inferred from
+  cargo's lock under `$CARGO_HOME`. Settled by point 9's scope smoke run, which loads no sensor.
 - **"About 5 tool calls an hour"** is one session's measurement (`docs/11` M4), not a distribution.
   Point 6's direction holds unless a session reaches about 200 an hour.

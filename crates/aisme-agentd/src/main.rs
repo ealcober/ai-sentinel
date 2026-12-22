@@ -92,7 +92,8 @@ fn parse_run_args(rest: &[String]) -> std::io::Result<RunArgs> {
                         .ok_or_else(|| std::io::Error::other("--trace needs a file"))?,
                 );
             }
-            // The kernel sensor, which needs root or CAP_BPF + CAP_PERFMON.
+            // The kernel sensor, which needs root or CAP_BPF + CAP_PERFMON +
+            // CAP_DAC_READ_SEARCH (tracefs is root-only; measured, `docs/20` M3).
             "--sensor" => sensor = true,
             other => return Err(std::io::Error::other(format!("unknown argument `{other}`"))),
         }

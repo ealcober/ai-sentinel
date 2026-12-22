@@ -1,6 +1,6 @@
 # ADR-10 — Load the sensor once on the owner's host, for the reference recording only
 
-**Status**: Accepted · **Date**: 2026-09-15
+**Status**: Accepted, amended 2026-12-22 (see *Amendment*) · **Date**: 2026-09-15
 **Raised by**: the owner, on `docs/15` point 2 · **Narrows**: `I-12`
 
 ## Context
@@ -69,6 +69,31 @@ The program loaded is an observe-only tracepoint on `sys_enter_openat`. It goes 
 verifier like any `bpftrace` one-liner, and `H-05` forbids `bpf_probe_write_user` outright, so it
 cannot modify the processes it observes. `I-01` and `I-02` already forbid modifying an observed
 process by any means, and `T4.5.06` tests it.
+
+## Amendment — 2026-12-22, by the owner, on `docs/20` point 2
+
+The decision above names *"an observe-only tracepoint on `sys_enter_openat`"* reached through
+`--load-sensor`. Since `F2.WS.11` half B the object is larger, and the recording can no longer go
+through `--load-sensor`, which detaches at once. Read from the built object (`readelf -sW`, no load):
+**two programs**, `sys_enter_openat` and `sys_exit_openat`, and the maps `AISME_SESSIONS`,
+`AISME_INFLIGHT`, `AISME_EVENTS`, `AISME_SEQ`, `AISME_DROPS` and `AISME_POLICY_A`/`_B`/`_META`. Both
+programs are tracepoints: they observe and cannot refuse a syscall, and `H-05` still forbids
+`bpf_probe_write_user`. The policy maps stay empty, because no `--policy` is loaded.
+
+What the exception permits now, on the owner's host, out of band, and nothing more:
+
+1. **The object above**, loaded by `aisme-agentd --run --sensor`, which keeps it attached for one
+   session and is the only mechanism that records one.
+2. **One measurement batch before the recording** (`docs/20` M2 and M3): the two `openat` format
+   files read on the running kernel, then the daemon started as the **owner's uid with ambient
+   capabilities** (`CAP_BPF` and `CAP_PERFMON`, and `CAP_DAC_READ_SEARCH` only if the first form is
+   refused), one trivial session (`true`) and one declaration, and the WAL read back. This is a
+   measurement of the recording's preconditions, not a recording, and it ends with the daemon.
+3. **The one recording**, as the decision above says.
+
+Unchanged, and still the tripwire: `platform::probe()` and
+`nothing_measured_means_no_bpf_load_is_attempted_on_the_host` are untouched, no test, gate or hook
+passes `--sensor`, and there is no second recording.
 
 ## Consequences
 

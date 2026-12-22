@@ -202,6 +202,15 @@ impl Default for BpfSensor {
 /// string, because the loader's own words are better than a guess appended to
 /// them.
 fn cause_of(text: &str) -> &'static str {
+    // aya's word for a tracefs it cannot *read* is "not found". Measured on a
+    // 7.2 host (`docs/20` M3): a daemon running as the user with CAP_BPF and
+    // CAP_PERFMON got exactly this, and attached once CAP_DAC_READ_SEARCH was
+    // added, so the honest reading names permission first and absence second.
+    if text.contains("tracefs not found") {
+        return " — tracefs is readable only by root on most distributions: a daemon running as \
+                a user needs CAP_DAC_READ_SEARCH beside CAP_BPF and CAP_PERFMON; otherwise \
+                tracefs is not mounted at /sys/kernel/tracing";
+    }
     // Checked before the map type, because a refusal to create *any* map is
     // what a missing capability looks like from here, and it is the far more
     // common reason on a developer's machine.
@@ -273,9 +282,11 @@ impl Sensor for BpfSensor {
             program
                 .load()
                 .map_err(|e| Error::failed(format!("verifier rejected {name}: {e}")))?;
-            program
-                .attach(category, event)
-                .map_err(|e| Error::failed(format!("attach {category}/{event}: {e}")))?;
+            program.attach(category, event).map_err(|e| {
+                let text = error_chain(&e);
+                let likely = cause_of(&text);
+                Error::failed(format!("attach {category}/{event}: {text}{likely}"))
+            })?;
         }
 
         let ring = ebpf
@@ -402,6 +413,12 @@ mod tests {
         assert!(
             absent.contains("5.8"),
             "a map the kernel does not know was not explained: {absent}"
+        );
+
+        let unreadable = cause_of("tracefs not found");
+        assert!(
+            unreadable.contains("CAP_DAC_READ_SEARCH") && unreadable.contains("not mounted"),
+            "an unreadable tracefs was reported as a single cause, or as none: {unreadable}"
         );
 
         assert_eq!(

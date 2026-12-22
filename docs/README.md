@@ -65,7 +65,7 @@ decisions cite.
 |---|---|
 | [design/01_permission-model.md](design/01_permission-model.md) | The permission and suppression model, and the four answers a prompt offers |
 | [design/02_aisme-run.md](design/02_aisme-run.md) | The session launcher, step by step |
-| [adr/](adr/) | Architecture decision records, `00`–`10`. Each states its context, its decision, and what it costs |
+| [adr/](adr/) | Architecture decision records, `00`–`11`. Each states its context, its decision, and what it costs |
 | [security/01_threat-model.md](security/01_threat-model.md) | Assets, ranked adversaries, trust boundaries, and the collected non-goals |
 
 ## Working documents for development LLMs

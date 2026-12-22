@@ -136,7 +136,9 @@ without a word.
 
 **Estado:** IMPLEMENTADO
 
-**Decided 2026-12-22 by the owner:** option (a), scopes for the agent's own state. Done: plan `:1370`
+**Reopened by its own falsifier:** the first attempt carried 145 inferred denials (`docs/21`). **Decided again 2026-12-22 by the owner:** `--scope /` (ADR-11).
+
+**Decided 2026-12-22 by the owner, first:** option (a), scopes for the agent's own state. Done: plan `:1370`
 now says no policy and no trap are loaded and the write scope covers the agent's own state, which is
 the README's measured `--scope` set. **Not verified, and it goes to point 9's preconditions:** a
 working session *in this repository* also runs `cargo`, which takes a lock under `~/.cargo` even
@@ -246,6 +248,8 @@ the check is enforced rather than remembered.
 ## Point 9 — The recording
 
 **Estado:** PENDIENTE
+
+The first attempt was discarded on 2026-12-22 for 145 inferred denials. The re-record follows ADR-11, and `docs/21` points 2 and 7 change its scope and its summary.
 
 **Depends on:** points 2–7. Point 1 only changes how the result is read.
 

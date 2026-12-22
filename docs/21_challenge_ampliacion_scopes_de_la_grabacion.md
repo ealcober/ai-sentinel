@@ -35,7 +35,9 @@ Sum: 97 + 14 + 6 + 2 + 24 + 2 = **145**.
 
 ## Point 1 — ADR-10 permits one recording, and the attempt was it
 
-**Estado:** BLOQUEO
+**Estado:** AMPLIADO
+
+**Decided 2026-12-22 by the owner:** (a). ADR-11 supersedes ADR-10 for one re-record. The loaded daemon was stopped the same day: `0 event(s) drained`.
 
 **1. Challenge.** ADR-10 (`docs/adr/10_…md:64`) says: *"No second recording. A re-record needs this
 ADR superseded, not re-read."* The attempt was a recording in every sense the ADR uses: the object
@@ -85,7 +87,9 @@ commit; ADR-10 says it needs superseding first. Open: the owner's (a) or (b).
 
 ## Point 2 — The recording's scope set
 
-**Estado:** BLOQUEO
+**Estado:** AMPLIADO
+
+**Decided 2026-12-22 by the owner:** set A, `--scope /` (ADR-11, Decision 2). The smoke run below precedes the re-record (ADR-11, Decision 3).
 
 **1. Challenge.** `docs/20` point 5 chose the set *"covering the agent's own state"*, and wrote its
 own falsifier: *"a recording made under (a) carrying zero inferred denials"*. It carried 145. The
@@ -368,10 +372,9 @@ passes.
 - The summary reads a copy: `cp -r wal /tmp/x && rm /tmp/x/.forensicd-cursor` before
   `--tail --once`. The procedure never runs `--tail` on the live directory.
 - Count `outcome=Denied inferred`, not `inferred`.
-- `start` launches the daemon and prints the session command. The owner runs it at once, and
-  `started` is written from the session's first event's `ts`, not the daemon's readiness. Simpler,
-  and enough: the procedure says *run the session command immediately*, and the seal states the gap
-  if the owner reports one.
+- A `session` phase writes `started` immediately before it runs `aisme run … -- claude` and
+  `stopped` immediately after it returns, so `wallclock_seconds` is the session's and not the
+  daemon's. `stop` keeps an existing `stopped`.
 - `docs/20` point 9's procedure gains these three sentences.
 
 **4. Tests.** Acceptance: after the re-record, the summary total equals the `drained` figure in
@@ -398,8 +401,8 @@ mine: *"109 denials"* and then *"38"*, both artefacts of (a) and (b).
 
 ## Open blocks
 
-1. **Point 1** — supersede ADR-10 with ADR-11 for one re-record (recommended), or seal the attempt.
-2. **Point 2** — the recording's set: A, `--scope /` (recommended), or B.
+1. ~~**Point 1**~~ — decided: ADR-11.
+2. ~~**Point 2**~~ — decided: `--scope /`.
 3. **Point 4** — measure `CLAUDE_CONFIG_DIR=~/.claude` before the README names it.
 
 ## Fallen claims, with their lesson

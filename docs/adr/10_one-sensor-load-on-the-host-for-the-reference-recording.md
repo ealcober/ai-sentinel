@@ -1,6 +1,6 @@
 # ADR-10 — Load the sensor once on the owner's host, for the reference recording only
 
-**Status**: Accepted, amended 2026-12-22 (see *Amendment*) · **Date**: 2026-09-15
+**Status**: Superseded by ADR-11 (one re-record, 2026-12-22); accepted, amended 2026-12-22 (see *Amendment*) · **Date**: 2026-09-15
 **Raised by**: the owner, on `docs/15` point 2 · **Narrows**: `I-12`
 
 ## Context

@@ -30,7 +30,7 @@ Two checks, both in every mode:
 - **Content**: credential formats with a fixed prefix and length that a provider issues. These
   are private keys, AWS access key ids, GitHub tokens (classic and fine-grained), Anthropic and
   OpenAI API keys, Slack tokens and webhooks, Discord webhooks, Google API keys, GitLab and npm
-  tokens, Stripe live keys, JWTs, and URLs carrying a password in their user-info part (a user name, a colon, a password, then `@` and the host). The
+  tokens, Stripe live keys, JWTs, URLs carrying a password in their user-info part (a user name, a colon, a password, then `@` and the host), and HTTP `Authorization` headers with Basic or Bearer credentials. The
   list, one regex per line, is `RULES` at the top of the script.
 - **File names** that are credentials whatever they contain: `.env` and `.env.*` (except
   `.env.example`), SSH private keys (`id_rsa`, `id_ed25519`, …), `*.pem`, `*.key`, `*.p12`,
@@ -73,6 +73,10 @@ run.
 
 A self-test only counts if it can fail. Changing one planted sample so it no longer has its
 credential's shape makes `--self-test` exit `1` and name exactly that rule.
+
+## Parity with GitHub's generic patterns
+
+GitHub's *generic* (non-provider) patterns are private keys (EC, RSA, OpenSSH, PGP, generic), MongoDB, MySQL and Postgres connection strings, and HTTP Basic and Bearer authentication headers. GitHub documents them under its paid Secret Protection and does not confirm them as free for a public repository, so they are **not** enabled there. They are covered here instead: `private-key` matches every key format in that list, `url-with-password` matches every connection string that carries a password, and `http-basic-auth-header` and `http-bearer-auth-header` match the two headers. Checked on 2026-12-22 against GitHub's *Supported secret scanning patterns* page.
 
 ## Also on
 

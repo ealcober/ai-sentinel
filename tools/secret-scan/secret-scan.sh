@@ -39,6 +39,12 @@ set -uo pipefail
 # source text does not have where it needs them), which `--tree` over this
 # repository proves on every run.
 #
+# The last three rules give parity with GitHub's *generic* (non-provider) patterns —
+# private keys, connection strings with a password, HTTP Basic and Bearer headers — which
+# GitHub documents under its paid Secret Protection and does not confirm as free for a
+# public repository, so they are checked here instead (docs/22 point 9). `private-key`
+# above already covers the EC, RSA, OpenSSH and PGP key formats in that list.
+#
 # `(^|[^A-Za-z0-9])` is a left boundary: without it `sk-…` would match inside
 # ordinary kebab-case words such as "risk-…" in a long Markdown anchor.
 RULES=$(cat <<'EOF'
@@ -57,6 +63,8 @@ npm-token	(^|[^A-Za-z0-9])npm_[A-Za-z0-9]{36}
 stripe-live-key	(^|[^A-Za-z0-9])(sk|rk)_live_[0-9A-Za-z]{24,}
 jwt	eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}
 url-with-password	[a-z][a-z0-9+.-]*://[^/:@[:space:]]+:[^/@[:space:]]{3,}@[A-Za-z0-9.-]+
+http-basic-auth-header	[Aa]uthorization:[[:space:]]*Basic[[:space:]]+[A-Za-z0-9+/]{16,}={0,2}
+http-bearer-auth-header	[Aa]uthorization:[[:space:]]*Bearer[[:space:]]+[A-Za-z0-9._~+/-]{20,}=*
 EOF
 )
 
@@ -208,6 +216,8 @@ self_test() {
       echo "st = sk""_live_$(q 24 i)"
       echo "jwt = ey""J$(q 12 j).ey""J$(q 12 k).$(q 12 l)"
       echo "db = postgres://admin:hunter2${at}db.internal"
+      echo "basic = Authorization: Ba""sic $(q 20 m)=="
+      echo "bearer = Authorization: Bea""rer $(q 30 n)"
     } > planted.txt
     echo "nothing to see" > clean.txt
     touch ".env"

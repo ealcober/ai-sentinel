@@ -182,7 +182,9 @@ CHANGELOG.
 
 ## Point 5 — A session that fails to register is invisible
 
-**Estado:** BLOQUEO
+**Estado:** AMPLIADO
+
+**Decided 2026-12-22 by the owner:** option (a).
 
 **1. Challenge.** `aisme run` without `--trap-openat` warns once on stderr and runs unregistered
 (`crates/aisme-cli/src/run.rs:265-270`, `:334-340`). The design says so and gives its reason
@@ -304,7 +306,9 @@ owned by another uid"*, with this measurement as its evidence. It is recorded an
 
 ## Point 9 — Secret scanning is a gate step, and `.gitignore` names the files it refuses
 
-**Estado:** BLOQUEO
+**Estado:** AMPLIADO
+
+**Decided 2026-12-22 by the owner:** GitHub's *non-provider patterns* stay off unless they are free. GitHub's documentation does not confirm that: its pages place generic patterns under *Secret Protection*, a paid product, and say availability *"depends on your plan"*. So they stay off. The alternative is parity in the local scanner, which runs earlier than GitHub's would. Of GitHub's ten generic patterns, `private-key` already matched the key formats and `url-with-password` the connection strings; `http-basic-auth-header` and `http-bearer-auth-header` were added to `tools/secret-scan` the same day, each with a planted sample in `--self-test`, which passes, and a canary that names the rule when broken.
 
 **1. Challenge.** The repository is **public** (`gh api repos/ealcober/ai-sentinel`:
 `"visibility":"public"`). The review of 2026-12-22 found:
@@ -350,7 +354,9 @@ push protection. CHANGELOG *Added*.
 
 ## Point 10 — ADR-11 records the attempts, and the last recording waits for point 4
 
-**Estado:** BLOQUEO
+**Estado:** AMPLIADO
+
+**Decided 2026-12-22 by the owner:** amend ADR-11, as recommended in 2.
 
 **1. Challenge.** ADR-11 permits one re-record and says the next one needs it superseded.
 - Attempt 2 loaded the sensor and recorded no action.
@@ -432,6 +438,6 @@ Then GATE F2.
 
 - How many short-lived processes exit before their first event is drained (point 2). Point 4
   measures it.
-- Whether GitHub's *non-provider patterns* scanning is free for a public repository (point 9).
+- ~~Whether GitHub's *non-provider patterns* scanning is free for a public repository (point 9).~~ **Not confirmed** by GitHub's documentation, and so treated as not free; point 9 covers the patterns locally.
 - That no consumer of `ts_ns` reads it as epoch time (point 1). The `grep` in point 1's
   verification settles it before the change.

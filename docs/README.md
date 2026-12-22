@@ -44,6 +44,7 @@ Each takes a skeleton of points to Challenge, Verification, Implementation, Test
 | [19_challenge_ampliacion_sensor_de_sesion.md](19_challenge_ampliacion_sensor_de_sesion.md) | The session sensor end to end: what `F2.WS.11` half B stands on, and the four premises of `docs/17` point 5 that the source refuted |
 | [20_plan_traza_de_referencia.md](20_plan_traza_de_referencia.md) | The reference-trace recording (`F0.ASSET.02`) from today's tree: ten points, two of them silent failures nobody had measured |
 | [21_challenge_ampliacion_scopes_de_la_grabacion.md](21_challenge_ampliacion_scopes_de_la_grabacion.md) | The write scopes of the reference recording, amplified from its first attempt's 145 inferred denials: which set the fixture needs, which a user needs, and why they differ |
+| [22_plan_atribucion_de_eventos_del_sensor.md](22_plan_atribucion_de_eventos_del_sensor.md) | Attributing sensor events: the clock and parent-process defects a full recording exposed, the guest proof that must precede the last host recording, and the public-repository secret review |
 
 There is no `13`. It was a stub superseded before it was ever committed, and the gap is the honest
 record of a file that never existed here.

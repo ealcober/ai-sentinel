@@ -33,6 +33,7 @@ This repository is built to be worked on by both people and LLM sessions, and th
 5. **Never run a kernel-touching test outside a disposable VM** (`I-12`). `cargo xtask vm up <name>`.
 6. **Report what happened.** Paste gate output rather than summarising it. A failed step is reported as failed.
 7. **Add a changelog line.** Every closed task adds one to `docs/CHANGELOG.md` in the same commit.
+8. **Publish no credential.** The repository is public. Run `tools/secret-scan/secret-scan.sh --staged` before you commit; [its README](tools/secret-scan/README.md) says what to do with a finding. A key that was ever pushed is rotated first, whatever happens to the history.
 
 ## Reporting a vulnerability
 

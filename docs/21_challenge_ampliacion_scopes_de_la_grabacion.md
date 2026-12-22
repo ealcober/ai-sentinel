@@ -405,6 +405,8 @@ mine: *"109 denials"* and then *"38"*, both artefacts of (a) and (b).
 2. ~~**Point 2**~~ — decided: `--scope /`.
 3. **Point 4** — measure `CLAUDE_CONFIG_DIR=~/.claude` before the README names it.
 
+The re-record under ADR-11 exposed further defects — sensor events that cannot be attributed, an unregistered session nobody sees, the banner on stdout, the daemon's leftover socket, the `ps` denial noise. They are amplified in `docs/22`.
+
 ## Fallen claims, with their lesson
 
 - *"Zero inferred denials if point 5 chose (a) correctly"* (`docs/20` point 9) — 145. Lesson: a scope

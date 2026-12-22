@@ -43,10 +43,10 @@ A working **walking skeleton**, phase F2 of eleven. What follows is what runs to
 | Kernel enforcement, write scope (one Landlock ruleset applied before `exec`, inherited by the whole tree) | **works** | measured: a write outside the scope is denied in kernel with **no supervisor woken** |
 | Session supervision (`aisme run` is the session's own ancestor, so every descendant is supervised; no component holds a capability) | **works** | `ADR-09` · `crates/aisme-cli/tests/session.rs` |
 | Intent plane (`aisme declare` as a pre/post-tool hook; start and end of each tool call) | **works** | 1 ms per call, measured |
-| Tool-call attribution (actions joined to the declaration that explains them; **ambiguity is marked, never guessed**) | **works** | `crates/aisme-agentsim/src/record.rs` |
+| Tool-call attribution (actions joined to the declaration that explains them; **ambiguity is marked, never guessed**) | **works for actions the supervisor sees; not yet for sensor events** | `crates/aisme-agentsim/src/record.rs`. Sensor events carry a different clock and no parent process, so a real session's 82 374 sensed opens join to nothing ([docs/22](docs/22_plan_atribucion_de_eventos_del_sensor.md)) |
 | Append-only WAL and forensic tail (`aisme-forensicd --tail`, resumes with zero loss) | **works** | `tests/tail.rs` |
 | Terminal adjudicator (the escalate class asks a human, in raw mode, with a real budget) | **works** | `crates/aisme-agentd/src/terminal.rs` |
-| eBPF sensor (one `openat` tracepoint, real ring buffer) | **loads and runs** | `ACCEPTED · ringbuf: true` on kernel 7.1.5 |
+| eBPF sensor (`sys_enter_openat` and `sys_exit_openat`, real ring buffer, sessions watched by cgroup) | **loads and records** | in a guest, `ws11: PASS`; on kernel 7.2.15, one real Claude Code session: 82 374 opens recorded |
 | Correlation engine, detectors, taint propagation | specified, **not built** | plan phase `F5` |
 | Semantic capture before TLS | specified, **not built** | plan phase `F4` |
 | Control-plane UI, mobile apps, SDK | specified, **not built** | phases `F8`, `F10`, `F11` |
@@ -58,7 +58,7 @@ syscall answered by the supervisor with a validated descriptor at **46.6 µs** p
 in-kernel deny costs **19× less** than the supervised round trip — which is the whole architectural
 argument, in figures. Reproduce with `cargo xtask bench-t0 --syscalls 100000`.
 
-**398 tests pass and the local gate is green** at the time of writing — `cargo test --workspace` and
+**405 tests pass and the local gate is green** at the time of writing — `cargo test --workspace` and
 `cargo xtask gate --level commit`. There is **no hosted CI**: every gate runs on your machine
 (`I-27`), which is a deliberate constraint and not an omission.
 
@@ -147,14 +147,20 @@ refused open is recorded as **inferred** from its errno, and never as a claim ab
 state in, or it cannot save anything:
 
 ```bash
-aisme run --scope ~/my-project --scope ~/.claude --scope ~/.claude.json --scope /tmp -- claude
+aisme run --scope ~/my-project --scope ~/.claude --scope /tmp --scope ~/.cache/claude-cli-nodejs -- claude
 ```
 
 Every `--scope` is a place the agent may **write**; everything else is refused in the kernel. A real
 agent writes more than its project — Claude Code keeps sessions and history in `~/.claude/` and
-`~/.claude.json`, and scratch files under `/tmp`; other agents have their own places — and measured,
-without those scopes those writes are simply refused. **The trade-off is real:** granting
-`~/.claude` also lets the agent rewrite its own hook configuration, which the narrower scope forbids.
+`~/.claude.json`, scratch files under `/tmp` and its MCP logs under `~/.cache/claude-cli-nodejs`;
+toolchains add their own caches (`~/.cargo`, `~/.npm`), granted per project; other agents have their
+own places. Measured, one session under a narrower set was refused **97 writes of its own state**
+([docs/21](docs/21_challenge_ampliacion_scopes_de_la_grabacion.md)). **`~/.claude.json` has no narrow
+scope**: Claude Code replaces it by writing a temporary file in `~` and renaming it, which only a
+scope over all of `$HOME` admits, so under the set above the agent's global configuration is not
+saved. **Pseudo-terminals are refused under any scope today** (`script`, `ssh -t`, Python's `pty`),
+tracked as `docs/21` point 5. **The trade-off is real:** granting `~/.claude` also lets the agent
+rewrite its own hook configuration, which the narrower scope forbids.
 
 **`--trap-openat` is not for interactive agents yet.** It puts every file open in front of the
 policy, which is what makes the deny and escalate rules work — and today it refuses **every open for
@@ -229,6 +235,7 @@ mobile/        AI Sentinel — Android (Kotlin) and iOS (Swift) sensor shims
 sdk/           AI Sentinel SDK bindings for third-party AI applications
 ui/            React/TypeScript control-plane UI (Tauri v2 shell)
 xtask/         Build, test and certification orchestration
+tools/         Standalone scripts, one folder each with its own README: secret-scan, reference-recording, sensor-preconditions
 docs/          Plan, reviews, phase amplifications, ADRs, design notes, threat model, field research, LLM working docs, changelog
 LICENSE*       Apache-2.0, GPL-2.0 (eBPF only), BSD-2-Clause; map in LICENSE.md
 tests/         Fixtures, labelled corpora, adversarial scenarios
@@ -289,6 +296,7 @@ What AISME does **not** defend against is stated as plainly as what it does: see
 cargo xtask doctor                     # the host, measured — names every missing prerequisite
 cargo test --workspace                 # the whole suite, no kernel touched
 cargo xtask gate --level commit        # what the pre-commit hook runs, under 10 minutes
+tools/secret-scan/secret-scan.sh --tree  # no credential in anything you could commit; the repo is public
 
 # And see it enforce something. The daemon holds the policy; the session asks it.
 cargo build --workspace
@@ -332,7 +340,7 @@ open in [docs/ai/STATE.md](docs/ai/STATE.md) before you start.
 |---|---|
 | **The degradation banner asserts absences it never measured.** On a host where the sensor loads with `ringbuf: true`, the banner still prints `degraded: no BPF ring buffer`. `probe()` is right to claim nothing it did not measure; the banner turns that silence into an assertion. It needs a third state — *not measured* — rather than a reworded second one | self-contained, no kernel, one enum and its printer. `STATE.md` → *Open, not blocking* |
 | **Write-mode opens under `--trap-openat`.** The supervisor reproduces only read-mode opens, so trap mode refuses every write, even inside the scope — which is why an interactive agent runs scope-only today (see [Monitor an agent](#monitor-an-agent)) | larger than the others, user space only, and the most useful single change for real sessions. The routes are costed in `docs/14` point 4; agree one in an issue first |
-| **The exit tracepoint** (`docs/17` point 5) — `sys_exit_openat`, so a denial the filter never trapped is *recorded* and not only enforced | for somebody who wants kernel work and has a VM. Needs `cargo xtask vm up` |
+| **Pseudo-terminals inside a scope** (`docs/21` point 5) — `/dev/ptmx` and `/dev/pts` are refused under any write scope, so `script`, `ssh -t` and this repository's own pty tests fail under `aisme run` | self-contained, user space, one constant and one test; the change and its test are specified in full |
 
 ### The deep end
 

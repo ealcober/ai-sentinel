@@ -1,0 +1,42 @@
+# reference-recording
+
+The procedure that records the reference trace (`F0.ASSET.02`): one real Claude Code session on
+this repository, observed by the kernel sensor and the intent hook, then sealed into
+`tests/fixtures/reference-trace/` by `cargo xtask seal-trace`.
+
+**It loads a BPF program on the host.** That is an exception to `I-12` (no kernel-touching test
+runs on a host OS), and the exception is narrow, dated and written down in
+[ADR-11](../../docs/adr/11_one-re-record-of-the-reference-trace.md). Read that ADR before running
+anything here. The script is the mechanism, and the ADR decides whether it may run.
+
+## Phases
+
+Run as your own user, one phase at a time:
+
+| Phase | What it does | Privilege |
+|---|---|---|
+| `pin` | Builds at `HEAD` and copies `aisme`, `aisme-agentd` and `aisme-forensicd` aside, with their sha256. Refuses uncommitted source and a `HEAD` that is not on `origin`, so the manifest's `repository_commit` is true | none |
+| `smoke` | No sensor. Proves the write scope with three writes that a narrow scope refuses (a pseudo-terminal, a thread name, a temp-and-rename in `$HOME`), and a control run under the narrow set that must refuse all three | none |
+| `start` | Installs the intent hook in `~/.claude/settings.json` (backup kept), and starts `aisme-agentd --run --sensor` as your uid with ambient `CAP_BPF`, `CAP_PERFMON` and `CAP_DAC_READ_SEARCH`. It waits for the daemon's own `ipc: serving` line, never for the socket file, which an earlier daemon may have left behind | `sudo` once |
+| `session` | `aisme run --scope / -- claude` in the repository, with `started` and `stopped` stamped around it, so `wallclock_seconds` is the session's | none |
+| `stop` | Stops the daemon, removes the hook (the settings file returns to its backup), and summarises the WAL from a copy, since `aisme-forensicd --tail` advances a cursor | none |
+| `seal [model]` | `cargo xtask seal-trace` with the pinned commit, the agent's version and the session's wall-clock time. It refuses a trace with nothing attributed | none |
+
+`REC`, `BIN`, `SENSOR=0` and `SESSION_CMD` are overridable for a dry run. `SENSOR=0` starts the
+daemon with no sensor and no `sudo`, and `SESSION_CMD` replaces the interactive `claude`. A dry run
+exercises every phase except the sensor itself.
+
+## Where things go
+
+Everything lands in `~/.local/share/aisme-rec/`: the pinned binaries, the WAL, the daemon's log
+and the settings backup. **The WAL is never committed.** It carries real paths. The trace that
+`seal` writes carries hashes instead, and only the trace enters the repository.
+
+## Reading `stop`
+
+- `WAL: N lines` must equal the daemon's `N event(s) drained`.
+- `FileOpen` must be non-zero. Zero means the session was not observed.
+- `inferred denials` counts every `EACCES`/`EPERM` the sensor saw on an open, including reads
+  refused by ordinary file permissions (for instance `ps` reading other users'
+  `/proc/<pid>/environ`). Under `--scope /` the scope refuses nothing, so none of these are
+  Landlock's.

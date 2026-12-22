@@ -104,6 +104,7 @@ Full list in `docs/ai/invariants.md`. The ones that fail the gate:
 - Product names, exactly: `AISME` (system / workstation engine), `AI Sentinel` (Android + iOS app), `AI Sentinel SDK` (embeddable library). Never "AISME Sentinel".
 - Task IDs are stable and append-only. A dead task becomes `DEPRECATED`; it is never deleted or renumbered.
 - Markers: `[MVP]` required · `[POST]` deferred, do not implement · `[CUT]` rejected, forbidden · `[RISK]` external blocker.
+- **Script tools live in `tools/<name>/`**, one folder per tool with its own `README.md` (what it does, how to run it, its exit codes) and comments that say why. A script used for this project never lives only in a scratch directory. **The repository is public**: no machine-specific path and no personal data in a tool — derive the root with `git rev-parse`.
 
 ## Working style
 
@@ -124,6 +125,7 @@ cargo xtask verify-layering         # §3.1 dependency direction
 cargo xtask verify-docs             # cross-document consistency
 cargo xtask test-kernels            # eBPF verifier across the kernel matrix
 cargo xtask test-benign             # false-positive gate
+tools/secret-scan/secret-scan.sh --staged   # no credential in the next commit; --history for the whole clone
 ```
 
 **Every gate runs locally.** There is no hosted CI and no workflow file at all (`I-27`); `verify-docs` fails if one appears, whatever its triggers. Never run kernel tests outside a disposable VM (`cargo xtask vm up <name>`).

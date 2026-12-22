@@ -249,7 +249,7 @@ the check is enforced rather than remembered.
 
 **Estado:** PENDIENTE
 
-The first attempt was discarded on 2026-12-22 for 145 inferred denials. The re-record follows ADR-11, and `docs/21` points 2 and 7 change its scope and its summary.
+The first attempt was discarded on 2026-12-22 for 145 inferred denials. The re-record follows ADR-11, and `docs/21` points 2 and 7 change its scope and its summary. The re-record's second attempt ran unregistered and its third recorded 82 374 opens that the recorder cannot attribute; `docs/22` holds the fixes, and its point 4 — the join proven in a guest — now precedes any host recording. The procedure lives in `tools/reference-recording/`.
 
 **Depends on:** points 2–7. Point 1 only changes how the result is read.
 

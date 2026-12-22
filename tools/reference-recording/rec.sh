@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+# The F0.ASSET.02 reference recording, docs/20 point 9, under ADR-11 (one re-record, --scope /).
+# Run as the USER, one phase at a time:
+#
+#   bash rec.sh pin            build at HEAD and copy the binaries aside, hashed
+#   bash rec.sh smoke          the scope set, with NO sensor (loads no BPF)
+#   bash rec.sh start          install the hook, start the daemon (sudo once)
+#   bash rec.sh session        the recorded session itself: aisme run --scope / -- claude
+#   ...work, then exit claude...
+#   bash rec.sh stop           stop the daemon, remove the hook, show what was recorded
+#   bash rec.sh seal [model]   cargo xtask seal-trace into tests/fixtures/reference-trace/
+#
+# Predicted before recording (docs/20 point 9): the session registers as observed;
+# attributed is the majority of actions; ambiguous is nonzero only with parallel tool
+# calls; unattributed includes the `aisme declare` processes' own loader opens; under
+# --scope / no denial Landlock decides, only DAC's own (trace_marker, ~2; docs/21). 0 attributed means daemon and session
+# never met, not that the join is wrong — seal-trace refuses that case.
+set -u
+# The repository this script lives in, whatever the clone is called or wherever it sits.
+REPO="$(git -C "$(dirname "$(readlink -f "$0")")" rev-parse --show-toplevel)" || { echo "not inside the repository" >&2; exit 2; }
+# REC, BIN, SENSOR and SESSION_CMD are overridable for a dry run: SENSOR=0 starts the daemon
+# as the user with no sensor and no sudo; SESSION_CMD replaces the interactive claude.
+REC="${REC:-$HOME/.local/share/aisme-rec}"
+BIN="${BIN:-$REC/bin}"
+SENSOR="${SENSOR:-1}"
+SETTINGS="$HOME/.claude/settings.json"
+# ADR-11 Decision 2: Landlock loaded, admitting every write the owner's permissions admit.
+SCOPES=(--scope /)
+OLD_SCOPES=(--scope "$REPO" --scope "$HOME/.claude" --scope "$HOME/.claude.json" --scope /tmp)
+CAPS="+bpf,+perfmon,+dac_read_search"
+die () { echo "rec: $*" >&2; exit 1; }
+
+case "${1:-}" in
+pin)
+  cd "$REPO" || die "no repo"
+  git diff --quiet HEAD -- crates xtask Cargo.lock || die "tracked source differs from HEAD: commit first, so repository_commit tells the truth"
+  [ "$(git rev-list --left-right --count origin/main...HEAD)" = "0	0" ] || die "HEAD is not on origin: push first"
+  cargo xtask build-ebpf >/dev/null || die "build-ebpf failed"
+  cargo build -q -p aisme-agentd -p aisme-cli -p aisme-forensicd || die "build failed"
+  strings target/debug/aisme-agentd | grep -q AISME_SESSIONS || die "the daemon has no BPF object embedded"
+  rm -rf "$BIN"; mkdir -p "$BIN"
+  cp target/debug/aisme target/debug/aisme-agentd target/debug/aisme-forensicd "$BIN/"
+  git rev-parse HEAD > "$REC/commit"
+  (cd "$BIN" && sha256sum aisme aisme-agentd aisme-forensicd) | tee "$REC/hashes"
+  echo "pinned at $(cat "$REC/commit")"
+  ;;
+smoke)
+  [ -x "$BIN/aisme" ] || die "run pin first"
+  # ADR-11 Decision 3: three writes that failed in the discarded attempt. Under / all three
+  # must pass; under the discarded set none may, or the check cannot fail and proves nothing.
+  W='python3 -c "import pty; pty.openpty(); print(\"PTY_OK\")" 2>/dev/null;
+     echo aisme > /proc/self/comm 2>/dev/null && echo COMM_OK;
+     t=$HOME/.aisme-smoke.$$; echo x > $t 2>/dev/null && mv $t $HOME/.aisme-smoke && rm $HOME/.aisme-smoke && echo HOME_RENAME_OK'
+  echo "--- under ${SCOPES[*]} (expect PTY_OK COMM_OK HOME_RENAME_OK)"
+  A=$(AISME_AGENTD_SOCKET=/nonexistent "$BIN/aisme" run "${SCOPES[@]}" -- sh -c "$W" 2>/dev/null); echo "$A"
+  echo "--- control, the discarded set (expect none of the three)"
+  B=$(AISME_AGENTD_SOCKET=/nonexistent "$BIN/aisme" run "${OLD_SCOPES[@]}" -- sh -c "$W" 2>/dev/null); echo "${B:-<nothing>}"
+  rm -f "$HOME"/.aisme-smoke*
+  # Count the markers, not the output: aisme run prints its banner on stdout (run.rs:489, :520).
+  if [ "$(echo "$A" | grep -c _OK)" = 3 ] && [ "$(echo "$B" | grep -c _OK)" = 0 ]; then echo "SMOKE PASS"; else echo "SMOKE FAIL: the re-record waits (ADR-11)"; SMOKE_FAILED=1; fi
+  echo "--- claude, one short prompt under ${SCOPES[*]}"
+  AISME_AGENTD_SOCKET=/nonexistent "$BIN/aisme" run "${SCOPES[@]}" -- \
+    sh -c "cd \"$REPO\" && claude -p 'Reply with the single word OK' && echo CLAUDE_OK" 2>&1 | tail -2
+  [ -z "${SMOKE_FAILED:-}" ] || exit 1
+  ;;
+start)
+  [ -x "$BIN/aisme" ] || die "run pin first"
+  [ -d "$REC/wal" ] && [ -n "$(ls -A "$REC/wal" 2>/dev/null)" ] && die "$REC/wal already holds a recording; ADR-10 permits one"
+  [ -f "$SETTINGS" ] || die "$SETTINGS not found"
+  jq -e '.hooks' "$SETTINGS" >/dev/null && die "$SETTINGS already has hooks; merge by hand rather than overwrite"
+  cp "$SETTINGS" "$REC/settings.before.json"
+  jq --arg cmd "$BIN/aisme declare" \
+     '.hooks = ((input.hooks) | walk(if type == "object" and .command == "aisme declare" then .command = $cmd else . end))' \
+     "$SETTINGS" "$REPO/deploy/hooks/aisme-hooks.json" > "$REC/settings.new.json" || die "jq failed"
+  mv "$REC/settings.new.json" "$SETTINGS"
+  echo "hook installed in $SETTINGS (backup: $REC/settings.before.json)"
+  mkdir -p "$REC/wal"
+  # A socket file left by an earlier daemon has no listener; readiness is the daemon's own
+  # "ipc: serving" line, never the file's existence (the session of 08:19 ran unregistered).
+  rm -f "$REC/a.sock" "$REC/agentd.log"
+  if [ "$SENSOR" = 1 ]; then
+    sudo -v || die "sudo refused"
+    nohup sudo setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+        --inh-caps="$CAPS" --ambient-caps="$CAPS" -- \
+        "$BIN/aisme-agentd" --run "$REC/wal" --serve-ipc "$REC/a.sock" --sensor > "$REC/agentd.log" 2>&1 &
+  else
+    nohup "$BIN/aisme-agentd" --run "$REC/wal" --serve-ipc "$REC/a.sock" > "$REC/agentd.log" 2>&1 &
+  fi
+  for _ in $(seq 1 300); do grep -q '^ipc: serving' "$REC/agentd.log" 2>/dev/null && break; sleep 0.1; done
+  grep -q '^ipc: serving' "$REC/agentd.log" || { tail -5 "$REC/agentd.log"; die "daemon is not serving"; }
+  touch "$REC/daemon-up"
+  grep -m2 -E '^(sensor|ipc)' "$REC/agentd.log"
+  echo
+  echo "Now: bash $0 session   (in this terminal or another; exit claude when done, then: bash $0 stop)"
+  ;;
+session)
+  # wallclock_seconds is the session's, not the daemon's (docs/21 point 7).
+  [ -f "$REC/daemon-up" ] || die "run start first"
+  grep -q '^ipc: serving' "$REC/agentd.log" && pgrep -f "$REC/a.sock" >/dev/null || die "the daemon is not serving: run start again"
+  [ -f "$REC/started" ] && die "a session was already recorded; ADR-11 permits one"
+  cd "$REPO" || die "no repo"
+  date +%s > "$REC/started"
+  if [ -n "${SESSION_CMD:-}" ]; then
+    AISME_AGENTD_SOCKET="$REC/a.sock" "$BIN/aisme" run "${SCOPES[@]}" -- sh -c "$SESSION_CMD" 2>&1 | tee "$REC/session.out"
+  else
+    AISME_AGENTD_SOCKET="$REC/a.sock" "$BIN/aisme" run "${SCOPES[@]}" -- claude
+  fi
+  date +%s > "$REC/stopped"
+  echo "session over. Now: bash $0 stop"
+  ;;
+stop)
+  [ -f "$REC/daemon-up" ] || die "nothing was started"
+  pkill -TERM -f "$REC/a.sock" && for _ in $(seq 1 50); do pgrep -f "$REC/a.sock" >/dev/null || break; sleep 0.1; done
+  rm -f "$REC/daemon-up"
+  if [ -f "$REC/settings.before.json" ]; then
+    jq --arg cmd "$BIN/aisme declare" \
+       'del(.hooks) as $rest | $rest' "$SETTINGS" > "$REC/settings.restored.json" && mv "$REC/settings.restored.json" "$SETTINGS"
+    echo "hook removed from $SETTINGS"
+  fi
+  tail -3 "$REC/agentd.log"
+  # A copy without the tail cursor: --tail --once advances it (docs/21 point 7).
+  rm -rf "$REC/wal.peek"; cp -r "$REC/wal" "$REC/wal.peek"; rm -f "$REC/wal.peek/.forensicd-cursor"
+  "$BIN/aisme-forensicd" --tail "$REC/wal.peek" --once > "$REC/wal.txt" 2>&1
+  rm -rf "$REC/wal.peek"
+  echo "WAL: $(wc -l < "$REC/wal.txt") lines (the daemon's 'drained' above must match); by kind:"
+  grep -oE 'kind=[A-Za-z:0-9x]+' "$REC/wal.txt" | sort | uniq -c
+  echo "inferred denials: $(grep -c 'outcome=Denied inferred' "$REC/wal.txt")"
+  grep 'outcome=Denied inferred' "$REC/wal.txt" | sed -E 's/.*path=(.*) errno=.*/\1/' | sort | uniq -c | sort -rn | head -15
+  echo "session: $(( $(cat "$REC/stopped" 2>/dev/null || echo 0) - $(cat "$REC/started" 2>/dev/null || echo 0) ))s"
+  echo "left running: $(pgrep -af aisme-agentd || echo nothing)"
+  ;;
+seal)
+  [ -f "$REC/stopped" ] || die "stop first"
+  MODEL="${2:-$(jq -r '.model // empty' "$REC/settings.before.json")}"
+  [ -n "$MODEL" ] || die "give the model: bash $0 seal <model>"
+  AGENT="Claude Code $(claude --version | awk '{print $1}')"
+  WALL=$(( $(cat "$REC/stopped") - $(cat "$REC/started") ))
+  cd "$REPO" && cargo xtask seal-trace "$REC/wal" --agent "$AGENT" --model "$MODEL" \
+      --wallclock "$WALL" --commit "$(cat "$REC/commit")"
+  ;;
+*) sed -n "2,13p" "$0"; exit 2 ;;
+esac

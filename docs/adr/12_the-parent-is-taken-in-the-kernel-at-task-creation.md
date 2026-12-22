@@ -79,8 +79,9 @@ fill, which stays in place. `RawEvent`'s layout does not change: `ppid` was alre
 
 - [x] `cargo xtask vm probe ubuntu-20.04` and `ubuntu-24.04`: both `task_newtask_offset` rows
   `MATCHES` (2026-12-22).
-- [ ] `--load-sensor` on debian-11 (5.10, the oldest kernel F2 supports) accepts the three-program
-  object. 5.4 refuses the ring buffer first, as F2's scope expects.
+- [x] `--load-sensor` on debian-11 (5.10, the oldest kernel F2 supports): `ACCEPTED` with the
+  three programs and the 4 MiB ring (2026-12-22). 5.4 refuses the ring buffer first, as F2's
+  scope expects.
 - [x] `docs/22` point 4's scenario: `attribution: PASS`, `0 without one` (2026-12-22, 6.8).
 
 ## Sources

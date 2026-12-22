@@ -1843,7 +1843,17 @@ call(s)`), `tool.pid` is written, the `shapes` line parses (`dropped ?` without 
 expected `FAIL … did not meet` follows, since nothing is sensed. The burst took about 21 s on the
 host.
 
-**Guest half pending:** `attribution: PASS` (step 7's batch).
+**Guest half, measured 2026-12-22 (point 4's run 7, `aisme-agentd` `ba35ba96bcd7`):**
+- `attributed: 4010 of the tool's 4010 open(s)`, `ambiguous: 0`;
+- `shapes: background 62 · agent 11 · dropped 0`;
+- `0 without one`;
+- `paths: 0 empty`;
+- `attribution: PASS`.
+
+This is ADR-14's condition 1. **One prediction fell:** the burst was 4 010 opens, not about 20 000.
+The ubuntu-24.04 image holds far fewer `*.so` files under `/usr/lib`. With a 3 801 µs longest tick
+it did not stress the ring, so this run does not show that the scenario can fail on drops (point
+36).
 
 **1. Challenge.** Point 4's scenario proved a topology Claude Code does not have (point 28), and a
 load far below a real session's. Attempt 4's densest millisecond held 225 opens, and an MCP server
@@ -1917,7 +1927,14 @@ Measured:
   thread start moved into `spawn_control_plane`, a unit with its own job, and its comments moved
   with it.
 
-**Guest half pending:** point 29's burst with `sensor: 0 event(s) dropped`.
+**Guest half, measured in run 7:**
+- `sensor: 0 event(s) dropped in the kernel`;
+- `run: longest tick 3801 µs`;
+- `run: resolver 13225 µs in 3919 kernel lookup(s), longest 93 µs`.
+
+On the guest the resolver is not a stall: its longest lookup is 93 µs. debian-11 accepts the 4 MiB
+ring (point 33). The host's 39 ms tick stays unexplained until attempt 5's `run: resolver` line,
+which `rec.sh stop` prints.
 
 **1. Challenge.** Measured in attempt 4:
 - the longest tick was **39 254 µs** with a full 512-event batch;
@@ -2080,8 +2097,11 @@ recording and says how to move it aside.
 
 **Estado:** IMPLEMENTADO
 
-**Nothing to implement**: step 3 is "no code". **Guest half pending:** the owner's `vm probe
-debian-11` and `--load-sensor` on debian-11, after point 30's ring change (step 7's batch).
+**Nothing to implement**: step 3 is "no code". **Measured 2026-12-22** on debian-11
+(`5.10.0-46-cloud-amd64`):
+- `task_newtask_offset pid = 8  MATCHES` and `clone_flags = 32  MATCHES`;
+- `--load-sensor`: `ACCEPTED`, `ringbuf: true`, `health: Healthy`, with the three programs and the
+  4 MiB ring.
 
 **1. Challenge.** Point 17's acceptance step 4 aimed `--load-sensor` at 5.4, which refuses the ring
 buffer before any program is judged. The check it meant is the oldest kernel F2 supports in the VM
@@ -2208,6 +2228,23 @@ closes when that run leaves no `docs/21` point `AMPLIADO`.
 after its implementation run, and `cargo xtask verify-docs` PASS.
 
 **5. Documentation.** `docs/21` itself, and the plan row its point 3 names.
+
+## Point 36 — The guest burst does not stress the ring
+
+**Estado:** PENDIENTE
+
+**Emerged from point 4's run 7, not implemented.** Point 29's burst
+(`find /usr/lib -xdev -type f -name '*.so*' … | head -z -n 20000 | xargs … cat`) produced 4 010 tool
+opens on ubuntu-24.04, not the predicted ~20 000. The image has fewer shared objects. With a
+3 801 µs longest tick and 0 drops, the run shows the 4 MiB ring holds this load. It does not show
+that the scenario fails when the ring cannot, so the drop check has never been seen failing.
+- **Harm today:** none to the recording. Attempt 5's `stop` counts drops and `seal` refuses any
+  (ADR-14, condition 3).
+- **Bias:** optimistic, about what the guest proves.
+- **Falsified by:** a scenario run that drops events when the ring is shrunk back to 256 KiB.
+- **Direction:** a burst sized by count rather than by file type (`find /usr -xdev -type f`, the
+  first 50 000), and a one-off canary run with the ring at 256 KiB, after the commit, that must
+  print `dropped` above 0.
 ---
 
 ## Order and measurements

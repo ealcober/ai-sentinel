@@ -39,6 +39,10 @@ pub(crate) struct Manifest {
     pub(crate) entry_count: i64,
     pub(crate) declared_hash: String,
     pub(crate) missing_fields: Vec<String>,
+    /// Provenance fields present but still empty in a manifest that claims
+    /// entries. Absent fields are `missing_fields`; these are present and say
+    /// nothing, which reads as a value unless something looks (general rule 9).
+    pub(crate) unfilled: Vec<String>,
 }
 
 /// Read a manifest, or say why it could not be read.
@@ -55,22 +59,40 @@ pub(crate) fn read(dir: &str) -> Result<Manifest, String> {
         .map(|k| (*k).to_owned())
         .collect();
 
+    let entry_count = doc
+        .get("entry_count")
+        .and_then(toml::Value::as_integer)
+        .unwrap_or(-1);
+    let mut unfilled = Vec::new();
+    if entry_count > 0 {
+        for key in ["agent", "model", "repository_commit"] {
+            if doc.get(key).and_then(toml::Value::as_str) == Some("") {
+                unfilled.push(key.to_owned());
+            }
+        }
+        if doc
+            .get("wallclock_seconds")
+            .and_then(toml::Value::as_integer)
+            .is_some_and(|s| s <= 0)
+        {
+            unfilled.push("wallclock_seconds".to_owned());
+        }
+    }
+
     Ok(Manifest {
         version: doc
             .get("version")
             .and_then(toml::Value::as_str)
             .unwrap_or("")
             .to_owned(),
-        entry_count: doc
-            .get("entry_count")
-            .and_then(toml::Value::as_integer)
-            .unwrap_or(-1),
+        entry_count,
         declared_hash: doc
             .get("sha256")
             .and_then(toml::Value::as_str)
             .unwrap_or("")
             .to_owned(),
         missing_fields,
+        unfilled,
     })
 }
 
@@ -118,6 +140,12 @@ pub(crate) fn check() -> Vec<String> {
             Ok(m) => {
                 if !m.missing_fields.is_empty() {
                     failures.push(format!("{dir}: manifest lacks {:?}", m.missing_fields));
+                }
+                if !m.unfilled.is_empty() {
+                    failures.push(format!(
+                        "{dir}: manifest claims {} entries and leaves {:?} empty",
+                        m.entry_count, m.unfilled
+                    ));
                 }
                 match content_hash(dir) {
                     Err(e) => failures.push(format!("{dir}: cannot hash: {e}")),

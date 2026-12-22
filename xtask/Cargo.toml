@@ -13,6 +13,9 @@ publish = false
 # that measured a reimplementation would measure nothing.
 aisme-core = { path = "../crates/aisme-core" }
 aisme-ebpf-common = { path = "../crates/aisme-ebpf-common" }
+# seal-trace (F0.ASSET.02) recovers the trace with the recorder `--to-trace` runs,
+# rather than a second reading of the WAL that could disagree with it. L4 -> L4.
+aisme-agentsim = { path = "../crates/aisme-agentsim" }
 # L4 tooling. `I-21` forbids serde_json on the hot path — that ban is scoped to
 # aisme-agentd, and the forbidden-dependency gate (F0.GATE.05) enforces it there.
 # Here they read layers.toml, budgets.toml and `cargo metadata`.

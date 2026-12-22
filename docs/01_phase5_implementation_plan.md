@@ -3869,6 +3869,7 @@ The consequence is worth stating: **the command surface becomes the plan's own p
 | `cargo xtask verify-backlog` | `F0.REPO.03` | F0 | `commit` |
 | `cargo xtask verify-docs` | `F0.REPO.03` | F0 | `commit` |
 | `cargo xtask verify-release` | `F0.REPO.03` | F0 | — **not a gate member**, deliberately. It answers *"is this tree safe to publish"*: no secret-shaped string in a tracked file, no credential-shaped filename ever added in any commit on any branch, no path from a developer's machine, no email address, and no build artefact tracked. That is a question asked before a release, not one every commit should pay for — and the value is that *"we checked"* becomes *"the check is in the tree and here is its output"* |
+| `cargo xtask seal-trace` | `F0.ASSET.02` | F0 | — **not a gate member**: it writes `tests/fixtures/reference-trace/` once, from the one recording ADR-10 permits, and refuses an empty trace, one with no declared tool call, one with nothing attributed, and an intent that is more than a tool name (`docs/20` points 7 and 8). `verify-docs` checks the fixture afterwards |
 | `cargo xtask verify-layering` | `F0.REPO.03` | F0 | `commit` |
 
 **`vm-*`**

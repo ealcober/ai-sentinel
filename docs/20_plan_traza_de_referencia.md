@@ -194,7 +194,17 @@ certification is compared against.
 
 ## Point 7 — The sealing step the design names does not exist
 
-**Estado:** PENDIENTE
+**Estado:** IMPLEMENTADO
+
+**Done 2026-12-22:** `cargo xtask seal-trace <wal-dir> --agent … --model … --wallclock … [--commit …]`
+(`xtask/src/seal.rs`, Annex H row). It recovers the trace with `aisme_agentsim::record`, the code
+`--to-trace` runs, rather than shelling out to it, and hashes with `assets::content_hash`. It refuses
+an empty trace, one with no declared tool call, and one with nothing attributed. It writes the three
+counts and the provenance key by key, keeping the manifest's comments, and runs `verify-docs`' own
+check on the result before reporting `PASS`. `verify-docs` now also rejects a manifest that claims
+entries and leaves `agent`, `model`, `repository_commit` or `wallclock_seconds` empty, which the
+manifest's own comment already said it did. Five tests, one per refusal plus the seal itself and the
+`unfilled` check.
 
 **What.** `docs/11` point 2 §3 specifies `cargo xtask record-trace`, which writes `manifest.toml`,
 fills `produced_by` from what actually ran, seals `sha256`, and **refuses an empty recording**. No
@@ -215,7 +225,11 @@ such command exists (`grep record-trace xtask/src` finds nothing). What exists i
 
 ## Point 8 — What the fixture publishes
 
-**Estado:** PENDIENTE
+**Estado:** IMPLEMENTADO
+
+**Done 2026-12-22:** `seal-trace` refuses a tool call whose `declared_intent` is not empty, `-`, or a
+single identifier of at most 64 characters (`[A-Za-z0-9_.:-]`), and names the offending value and its
+offset. Test: `an_intent_that_is_more_than_a_tool_name_is_refused`.
 
 **What.** The trace carries `args_hash` and never paths (`docs/11` point 2 §2). The one free-text
 field, `declared_intent`, is filled from `tool_name` (`crates/aisme-cli/src/declare.rs:51,99`):

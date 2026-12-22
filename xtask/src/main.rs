@@ -27,6 +27,7 @@ mod gate;
 mod latency;
 mod rules;
 mod scenarios;
+mod seal;
 mod skeleton;
 mod tooling;
 mod verify;
@@ -124,6 +125,7 @@ fn run(name: &str, args: &[&str]) -> Option<u8> {
         "verify-budgets" => verify::budgets(args),
         "verify-docs" => verify::docs(),
         "verify-release" => verify::release(),
+        "seal-trace" => seal::run(args),
         "verify-backlog" => verify::backlog(),
         "doctor" => doctor::run(),
         "gate" => gate::run(args),

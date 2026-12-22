@@ -100,7 +100,8 @@ guest, not before.
   of I/O.
 - The robust alternative is a fork tracepoint (`sched_process_fork`), which records every parent
   in the kernel. It is a new BPF program and outside F2's binding scope, so it is recorded as the
-  upgrade path, not done.
+  upgrade path, not done. Point 17 takes that path, through `task_newtask` rather than
+  `sched_process_fork`, under `ADR-12`.
 
 **3. Implementation.**
 - In `crates/aisme-linux/src/sensor.rs`, the drain loop (`:337`, before `out.push`) fills `ppid`
@@ -569,7 +570,7 @@ WAL is tailed once, because `--tail --once` advances its cursor.
 
 ## Point 17 — The WAL's fsync runs in the hot loop, so the drain lags
 
-**Estado:** PENDIENTE
+**Estado:** AMPLIADO
 
 **Emerged from the guest runs.** `WalSink` fsyncs once per tick that wrote anything
 (`crates/aisme-agentd/src/wal.rs:9-12`), on the loop's own thread. The comment at the loop
@@ -582,18 +583,151 @@ opens without a parent, including every open of the tool.
   delays every event behind a disk round trip.
 - **Bias:** conservative for attribution (unattributed rather than misattributed). Optimistic
   about the loop's latency, which `main.rs` claims and does not have.
-- **Falsified by:** `longest tick` under the budget in a guest run with the sensor.
+- **Falsified by:** `longest tick` under the budget in a guest run with the sensor. Since the
+  owner's decision below, this is point 20's falsifier. This point's own is in its challenge.
 - **To decide, with an ADR,** because it touches durability (`F1.RT.05`):
   1. fsync off the loop (group commit on a timer or a writer thread), which keeps one tick's
      events at risk;
   2. the parent taken in the kernel, at fork (`sched_process_fork` gives parent and child with
-     no CO-RE) or at the event (`bpf_get_current_task`), so drain latency stops mattering.
+     no CO-RE) or at the event (`bpf_get_current_task`), so drain latency stops mattering. The
+     challenge below chooses `task_newtask`.
 
   The two are not exclusive. 2 fixes attribution under any load, and 1 fixes the loop.
 
+**Owner's decision, 2026-12-22:** 2 first, here. 1 becomes point 20, with its own ADR, afterwards.
+This point is therefore the parent taken in the kernel. The loop's latency is point 20's.
+
+**1. Challenge.**
+- **Why the kernel and not a faster drain.** A drain racing `exit` loses whenever a process lives
+  less than one drain period. The tool's `sh` and `cat` lived about 1.6 ms (seq 12 to 45), and the
+  loop's best period is 1 ms. Point 20 alone narrows the race and leaves it open. A parent written
+  when the child is created cannot be lost to exit.
+- **Which hook.** The plan names `sched_process_fork` for F3 (`F2.WS.02` row). Two measured facts
+  choose `task:task_newtask` instead:
+  1. In the host kernel's headers (`/usr/src/linux-headers-7.2.15-76070215/include/trace/events/sched.h`),
+     `sched_process_fork` declares `parent_comm` and `child_comm` with `__string`, a 4-byte
+     `__data_loc`. Its fixed offsets then depend on the kernel's version of that header, which the
+     program cannot follow without CO-RE.
+  2. `sched_process_fork` fires for threads too, and its record cannot tell a thread from a
+     process. Thread entries would evict process entries from a bounded map under a build's
+     thread pools.
+
+  `task_newtask` (`include/trace/events/task.h`, same headers) has a fixed layout: `pid_t pid`,
+  `char comm[TASK_COMM_LEN]` with `TASK_COMM_LEN = 16` (`include/linux/sched.h:325`), `u64
+  clone_flags`, `short oom_score_adj`. That puts `pid` at 8 and `clone_flags` at 32 (8 + 4 + 16 =
+  28, aligned to 8). `CLONE_THREAD` in `clone_flags` separates a thread from a process.
+- **Which parent.** The record's `pid` is the child's. The parent is the **current** task: the
+  tracepoint fires in `copy_process`, run by the parent. Its tgid is `bpf_get_current_pid_tgid() >> 32`,
+  which needs no CO-RE, unlike `task_struct->real_parent`. A parent recorded at creation survives
+  reparenting: a double-forked grandchild keeps the chain through its intermediate, where `/proc`
+  would answer `1`.
+- **Where the parent meets the event.** In the kernel, at the event: both open programs look up
+  their own tgid. The event leaves the ring already carrying its parent, so the drain adds no
+  syscall per event, and point 2's `/proc` fill remains only for processes created before they
+  joined a session (the supervisor `aisme run` itself, which is long-lived).
+- **Scope.** F2's sensor excludes "all other probes" (plan, F2 scope table). Adding one is a scope
+  change and gets its own ADR (`ADR-12`). The plan's F3 upgrade note becomes this.
+- **Harm today:** yes, measured. 88 of 98 opens without a parent; none of the tool's 34 attributed.
+- **Bias:** conservative for attribution (unattributed rather than misattributed).
+- **Falsified by:** a guest run in which an in-session process's event arrives with `ppid` 0 or
+  different from the process's real parent.
+
+**2. Verification.**
+- **Safe:** the program observes and returns 0. It writes one map entry per process created inside a
+  session and nothing outside one: the first action is the same `AISME_SESSIONS` lookup on the
+  current cgroup as the open programs. A full LRU map evicts its oldest entry, so the cost is
+  bounded and a busy session loses the oldest parents first, never new ones.
+- **Pid reuse:** an entry is keyed by pid and never deleted. A reused pid created inside a session
+  overwrites its entry at creation. A process that enters a session cgroup without being created in
+  one has no entry, unless the pid was used by an earlier in-session process; then the stale parent
+  is read. In F2 only `aisme run` joins a session cgroup that way, and it does so before it forks
+  anything. This ceiling is carried in a `ponytail:` comment on the map.
+- **Kernel matrix:** `BPF_MAP_TYPE_LRU_HASH` exists since 4.10 and `task_newtask` since 3.x. The
+  offsets are a claim about every kernel until a format file is read. `cargo xtask vm probe` reads
+  it, as it does for `sys_enter_openat`. The program does not load until the 5.4 and 6.8 guests
+  print `MATCHES`.
+- **Compliance:** `H-05` and `H-06` are untouched: nothing is written to the observed process.
+  `I-22`: the kernel lookup replaces a userspace cache miss, so the hot loop allocates nothing.
+
+**3. Implementation.**
+1. **`docs/adr/12_the-parent-is-taken-in-the-kernel-at-task-creation.md`**, from `00_template.md`,
+   status Accepted. *Context:* point 4's guest runs and this point's challenge. *Decision:* one
+   tracepoint, `task:task_newtask`, enters F2's sensor scope, and only to record each session
+   process's parent. *Consequences:* the F2 scope table and the `F2.WS.02` row change; F3 keeps
+   `sched_process_exec` and `sched_process_exit`; `sched_process_fork` is not used, for the two
+   reasons above.
+2. **`crates/aisme-ebpf-common/src/event.rs`** (L0, no deps): `pub const CLONE_THREAD: u64 =
+   0x0001_0000;` and `pub const fn is_new_process(clone_flags: u64) -> bool { clone_flags &
+   CLONE_THREAD == 0 }`, with a doc line naming `task_newtask`.
+3. **`crates/aisme-ebpf/src/main.rs`:**
+   - `const TASK_NEWTASK_PID_OFFSET: usize = 8;` and `const TASK_NEWTASK_CLONE_FLAGS_OFFSET: usize =
+     32;`, documented like the openat offsets, as verified in the guest by `vm probe`.
+   - A legacy-style `#[map] static AISME_PARENTS: LruHashMap<u32, u32> =
+     LruHashMap::with_max_entries(16384, 0);`, child tgid → parent tgid. It carries the pid-reuse
+     `ponytail:` comment, and sizes 16384 against the drain's 4096-slot cache.
+   - `#[tracepoint] pub fn task_newtask(ctx) -> u32` calls `record_parent(&ctx)` and returns 0.
+     `record_parent` checks `session_of_current()`, then
+     `is_new_process(ctx.read_at(TASK_NEWTASK_CLONE_FLAGS_OFFSET)?)`, then
+     `child = ctx.read_at::<i32>(TASK_NEWTASK_PID_OFFSET)? as u32`, then
+     `AISME_PARENTS.insert(&child, &((bpf_get_current_pid_tgid() >> 32) as u32), 0)`. A failed
+     insert calls `bump_drops()`.
+   - `fn parent_of(tgid: u32) -> u32`, which returns the map's value or 0. It is called in
+     `observe_openat` and `record_denial` as `event.ppid = parent_of(tgid)`. The comment at the
+     current `ppid` line is rewritten: the program sets `ppid` from `AISME_PARENTS`, and a process
+     created outside a session reads 0 there and has its parent filled by the drain (point 2).
+4. **`crates/aisme-linux/src/sensor.rs`:**
+   - `PROGRAMS` becomes `[_; 3]` with `("task_newtask", ("task", "task_newtask"))`. The "Both
+     programs or neither" comment becomes "every program or none".
+   - `ParentCounts` gains `kernel: AtomicU64`, and `snapshot()` returns `(kernel, filled, unknown)`.
+   - `ParentCache` gains `fn fill(&mut self, event: &mut RawEvent)`. If `event.ppid != 0`, it counts
+     `kernel` and leaves the event alone. Otherwise it does what `parent()` does now. `poll` calls
+     `fill`.
+5. **`crates/aisme-agentd/src/platform/mod.rs`:** `parents_report` prints
+   `"sensor: {kernel} event(s) carried their parent from the kernel, {filled} given theirs from /proc, {unknown} without one (the process had exited before the drain)"`.
+6. **`crates/aisme-agentd/src/main.rs`:** the attach line reads
+   `sensor: attached (sys_enter_openat, sys_exit_openat, task_newtask)`.
+7. **`xtask/src/vm.rs`, `TRACEPOINT_FORMAT_PROBE`:** a second block, on the same pattern, reads
+   `events/task/task_newtask/format` and prints `task_newtask_offset pid = N  MATCHES|DIFFERS from 8`
+   and `clone_flags = N  MATCHES|DIFFERS from 32`, or `NONE FOUND`.
+8. **`tests/scenarios/f0_asset02_attribution.sh`:** the parent line's `grep` becomes
+   `'^sensor: .* parent'`. The header's prediction says the kernel supplies every in-session
+   parent, and `/proc` only the supervisor's.
+
+**4. Tests.**
+- New, `aisme-ebpf-common`: `only_a_new_process_is_recorded_as_a_child`. Flags `0x11` (`SIGCHLD`,
+  `fork`) and `0x0` give true. `CLONE_THREAD | CLONE_VM | CLONE_SIGHAND` gives false.
+- New, `aisme-linux`: `a_parent_from_the_kernel_is_kept_and_counted`. An event with `ppid = 41`
+  keeps 41 through `fill`; `kernel` is 1 and `filled` is 0.
+- New, `aisme-linux`: `a_missing_parent_is_still_read_from_proc`. An event with `ppid = 0` and this
+  test's own pid gets `getppid()`; `filled` is 1.
+- Changed: `the_parent_is_read_from_proc_stat` and `a_vanished_process_has_no_parent_and_is_counted`
+  read the three-value `snapshot()`.
+- **Acceptance:**
+  1. `cargo test -p aisme-ebpf-common new_process` reports 1 passed. `cargo test -p aisme-linux
+     parent` reports 5 passed.
+  2. `cargo xtask build-ebpf` succeeds.
+  3. `cargo xtask vm probe ubuntu-20.04` (5.4) and `cargo xtask vm probe ubuntu-24.04` (6.8) each
+     print both `task_newtask_offset` rows with `MATCHES`.
+  4. `cargo xtask vm run ubuntu-20.04 --with-dist -- "/usr/lib/aisme/aisme-agentd --load-sensor"`
+     reports the sensor accepted with its three programs.
+  5. The point 4 scenario on ubuntu-24.04 prints `attribution: PASS` under point 16's criterion,
+     with `0 without one` on its `sensor:` parent line.
+
+**5. Documentation.**
+- **ADR-12**, as above.
+- **Plan:**
+  - F2 scope table, Sensor row, *In scope*: "plus `task:task_newtask`, which records each session
+    process's parent in the kernel (`ADR-12`)".
+  - `F2.WS.02` row: the parent comes from the kernel at task creation. The drain fills from
+    `/proc` only what the kernel did not see. The run summary counts the three sources. The "[F3]
+    upgrade" sentence is replaced by this.
+- **`docs/design/01_permission-model.md`:** untouched (no permission change).
+- **README** attribution row: unchanged until point 4 passes.
+- **CHANGELOG** *Changed*.
+
 ## Point 18 — Events still queued at shutdown are lost without a word
 
-**Estado:** PENDIENTE
+**Estado:** AMPLIADO
 
 **Emerged from the guest runs.** The loop ends on `stop_requested()` after the current tick
 (`crates/aisme-agentd/src/main.rs`). Nothing drains the ring or the declaration channel again,
@@ -606,9 +740,62 @@ declarations and every open after seq 10 queued, and none reached the WAL.
   shows them written.
 - **Fix:** after the loop, tick until a tick drains nothing (bounded), then report.
 
+**1. Challenge.** Verified in the loop as it stands (`crates/aisme-agentd/src/main.rs`, `run_slice`).
+The `while` ends on `stop_requested()`. After it come only the summary and `finish()`, which
+prints and removes the socket. Nothing polls the sensors again. The ring holds 256 KiB
+(`AISME_EVENTS`, `crates/aisme-ebpf/src/main.rs:61`), and the declaration channel is unbounded.
+Both are discarded with the process. The simplest correct fix is the loop's own tick, repeated
+until a tick drains nothing. A separate drain API would be a second path that could disagree with
+the first. The bound matters because sessions may still be producing: a drain that waits for
+silence never ends under a busy session.
+- **Harm today:** yes. It loses the tail of every recording, and the summary calls the drain
+  complete.
+- **Bias:** optimistic.
+- **Falsified by:** a stop with events queued whose summary shows them written, or that names the
+  bound it hit.
+
+**2. Verification.** Safe: the extra ticks are the same code path, under the same budget, with the
+same sink. The bound is 64 ticks. At 512 events a batch (`Engine::new(…, 512)` in `run_slice`)
+that is 32 768 events, far more than the ring holds: 256 KiB over 320-byte events
+(`RAW_EVENT_SIZE`, `crates/aisme-ebpf-common/src/event.rs:16`) plus each record's 8-byte header
+is about 800. So with no new events the bound is never what stops the drain. If it is reached,
+events were still arriving, and the summary says so instead of implying completeness (rule 9).
+`SIGTERM` handling is unchanged. A second `SIGTERM` or `SIGINT` only sets the same flag again
+(`crates/aisme-agentd/src/runtime.rs:121-135`), so it does not cut the drain short. The bound is
+what keeps the stop prompt: 64 ticks, each up to point 17's measured stall (17 ms on a host, at
+least 37 ms in a guest), is at most a few seconds. The units in `deploy/systemd/` set no
+`TimeoutStopSec`, so systemd's default stop timeout applies (`DefaultTimeoutStopSec`, 90 s), and
+its `SIGKILL` stays the last resort.
+
+**3. Implementation.** In `crates/aisme-agentd/src/main.rs`:
+1. `const FINAL_DRAIN_TICKS: u64 = 64;`, documented with the arithmetic above.
+2. `fn drain_after_stop(engine: &mut Engine, resolver: &mut dyn PathResolver, budget: Duration,
+   limit: u64) -> std::io::Result<(aisme_core::engine::TickReport, u64, bool)>`. It ticks until a
+   tick drains 0 or `limit` ticks have run, and returns the summed report, the ticks run, and
+   whether the limit was hit. A sink error returns `Err`, as in the loop.
+3. `run_slice` stays within clippy's 100 lines. `finish` gains `engine` and `resolver`, calls
+   `drain_after_stop` first, adds its report to `totals`, then prints
+   `run: final drain: {n} event(s) in {t} tick(s)` and, when the limit was hit,
+   `; events were still arriving and later ones are not recorded`. Then it prints the existing
+   summary lines, which include the final drain.
+
+**4. Tests.** New, in `slice_tests`. Each builds an `Engine` with a `MockSensor` holding 1 500
+`FileOpen` events, a batch of 512, and a `WalSink` in a temporary directory. No tick runs before
+the call.
+- `final_drain_empties_what_was_queued_at_stop`: `drain_after_stop(…, 64)` returns 1 500 drained,
+  limit not hit, and `wal::replay` reads 1 500 records.
+- `final_drain_stops_at_its_bound_and_says_so`: `drain_after_stop(…, 2)` returns 1 024 drained, 2
+  ticks, limit hit.
+- **Acceptance:** `cargo test -p aisme-agentd final_drain` reports 2 passed. In point 4's guest
+  run, the daemon's `run: final drain:` line is printed. The scenario prints it with the other
+  `run:` lines: its `grep` becomes `'^run: (stopped|longest|final drain)'`.
+
+**5. Documentation.** The loop's comment gains one sentence: a stop drains what is still queued, up
+to `FINAL_DRAIN_TICKS`, and says so when that is not enough. CHANGELOG *Fixed*.
+
 ## Point 19 — Paths are resolved in the daemon's context, not the observed process's
 
-**Estado:** PENDIENTE
+**Estado:** AMPLIADO
 
 **Emerged from the guest runs.** `RealpathResolver` opens the path as the observed process wrote
 it, but **from the daemon** (`crates/aisme-linux/src/resolve.rs:5`). `/proc/self/...` becomes the
@@ -624,6 +811,100 @@ an empty path (seq 17 and 52, both after `setlocale`); not yet explained.
 - **Fix, to decide:** resolve through `/proc/<tgid>/root` and `/proc/<tgid>/cwd` (a race with exit,
   like point 2), or record the path unresolved and say so.
 
+**1. Challenge.**
+- **It is wider than `/proc/self`.** On the host, `/dev/stdin`, `/dev/stdout`, `/dev/stderr` and
+  `/dev/fd` are symlinks to `/proc/self/fd/{0,1,2}` and `/proc/self/fd` (`ls -l`, 2026-12-22).
+  Resolved by the daemon, a session's `echo … > /dev/stderr` is recorded as the daemon's own
+  stderr. In the guest scenario that is `agentd.log`. Any symlink that leads through `/proc/self`
+  does the same.
+- **Rewriting each alias to `/proc/<tgid>` is the wrong rung.** It would need the actor in
+  `PathResolver::resolve` (an interface change in L1), a list of aliases that is never complete, and
+  it still races exit like point 2. The simplest correct rule is a check on the **result**: a
+  resolution that lands in `/proc/<this process's pid>` went through the daemon's own `self`, and
+  is refused. The event keeps the caller's string and `FLAG_PATH_UNRESOLVED`, which is exactly
+  true. For the reference trace, `/proc/self/maps` as written is also the better value: it is the
+  same on every run, where `/proc/1068/maps` is not.
+- **A relative path** (one not starting with `/`) resolves against the daemon's working
+  directory. Its real base is the opener's `dirfd` or working directory, which the event does not
+  carry. It is refused the same way. Resolving it correctly is `F5.CO.04`'s, which widens this
+  resolver.
+- **Mount namespaces and `chroot`** differ in the same way and are out of F2's scope (host
+  sessions share the daemon's namespace). This is a stated ceiling, not a fix.
+- **Harm today:** yes, measured. Run 3's WAL names `/proc/1053/maps`, the daemon's.
+- **Bias:** both directions, as written above.
+- **Falsified by:** a resolved path under the daemon's own `/proc/<pid>`, or a relative path
+  recorded as resolved.
+
+**2. Verification.** Safe: the change can only turn a resolution into `None`, and `None` is the
+honest answer that `PathResolver`'s contract already defines (`crates/aisme-core/src/resolve.rs:22-30`).
+No decision is made on an unresolved path (`I-28`). Refused results are never cached, so the bug
+cannot be served from the cache either: the LRU is keyed by the written path (`crates/aisme-linux/src/resolve.rs:214-219`),
+and it is the cache that hands the daemon's `/proc/self` answer to every later process. The
+resolver is built inside the daemon (`platform::resolver()`), so its pid is the daemon's for its
+whole life.
+
+**3. Implementation.** In `crates/aisme-linux/src/resolve.rs`:
+1. `RealpathResolver` gains `own_proc: [u8; 24]` and `own_proc_len: usize`, holding
+   `/proc/<getpid()>`, written at construction without allocating, like `write_proc_fd`.
+2. In `resolve`, before the cache lookup: a path whose first byte is not `/` counts `unresolved`
+   and returns `None`.
+3. After `ask_kernel` returns: a result equal to `own_proc`, or starting with it and followed by
+   `/`, counts `unresolved` and returns `None`, and is not cached.
+4. `ResolverCounts::unresolved`'s doc becomes: "Not resolved: the kernel could not, the path is
+   relative, or it resolves into this process's own `/proc` entry. The event keeps
+   `FLAG_PATH_UNRESOLVED`."
+5. The module comment gains two sentences. A path is resolved in the daemon's mount namespace and
+   for an absolute path only, and anything that resolves through the daemon's own `/proc/self` is
+   left as the caller wrote it. Mount namespaces and relative bases are `F5.CO.04`'s, marked
+   `ponytail:` with that ceiling.
+
+**4. Tests.** New, in `resolve.rs`, against the real filesystem like the existing five:
+- `a_path_through_the_daemons_own_proc_is_left_unresolved`: `/proc/self/status`, `/dev/stdout` and
+  `/proc/thread-self/status` each return `None`. `counts().unresolved` is 3 and nothing is cached:
+  a second ask of the first is a miss, not a hit.
+- `a_relative_path_is_left_unresolved`: `Cargo.toml` returns `None`, although the test's working
+  directory is the crate root, where `Cargo.toml` exists.
+- The existing five are unchanged.
+- **Acceptance:** `cargo test -p aisme-linux resolve::` reports 7 passed. In point 4's guest run,
+  no path in the WAL is under the daemon's `/proc/<pid>/`. The scenario prints that count:
+  `resolver: N path(s) under the daemon's own /proc` from `grep -c "path=/proc/$D/"` on `wal.txt`,
+  and N must be 0.
+
+**5. Documentation.** The resolve module comment, as in step 5. Plan F2 scope table, Hot loop row:
+"…with a bounded LRU whose evictions are counted; **absolute paths only, and never through the
+daemon's own `/proc/self`**". CHANGELOG *Fixed*.
+
+## Point 20 — The WAL's fsync moves off the hot loop
+
+**Estado:** PENDIENTE
+
+**Split from point 17 by the owner's decision, 2026-12-22.** It is not amplified in this run.
+Point 17 measures the stall (17 429 µs for a one-event tick on a host, at least 37 ms in a guest)
+and removes attribution's dependence on it. The loop's latency remains: every event waits behind a
+disk round trip, and `WalSink` promises a reader that an offset is durable once fsynced
+(`crates/aisme-agentd/src/wal.rs:9-12`, `F1.RT.05`). Moving the fsync changes that promise, so it
+gets an ADR first (group commit on a timer, or a writer thread, and what a crash may then lose).
+- **Harm today:** yes. The loop runs at well under its 1 ms pace whenever events arrive.
+- **Bias:** optimistic about latency.
+- **Falsified by:** `run: longest tick` under the budget in a guest run with the sensor.
+
+## Point 21 — The enter program records an empty path when the caller's page is not resident
+
+**Estado:** PENDIENTE
+
+**Emerged while amplifying point 19, not amplified in this run.** Run 3 recorded two opens with an
+empty path (seq 17 and 52, both from processes that had just started). `observe_openat` reads the
+path with `bpf_probe_read_user_str_bytes` at `sys_enter`, and keeps the event with `path_len = 0`
+when the read fails (`crates/aisme-ebpf/src/main.rs:208-226`). A non-sleepable program cannot
+fault the page in, and a freshly exec'd process's strings are often not resident yet. The exit
+program already re-reads the stashed pointer for denials (`record_denial`, `main.rs:310-325`),
+after the kernel has faulted the page in for the syscall itself.
+- **Harm today:** yes, small. An open is recorded without its path, and its `args_hash` in a trace
+  is the hash of an empty string.
+- **Bias:** conservative (less is known, and the flag says so).
+- **Falsified by:** a guest run with no `path=` empty open.
+- **Direction:** read the path at exit for every session open, not only for denials.
+
 ---
 
 ## Order and measurements
@@ -632,6 +913,21 @@ an empty path (seq 17 and 52, both after `setlocale`); not yet explained.
 2. Points 1, 2 and 3, then point 4 in a guest. Point 4's two numbers, `attribution` and
    `parents_unknown`, are the batch that decides whether 10 and 11 may proceed.
 3. Point 8 is documentation and can go with any of them.
+4. **Second round, after the guest runs:** points 17, 18 and 19 are independent and go in one
+   `challenge-implementar` run. Measurement batch, all in guests, predicted before any is run:
+   - `vm probe` on ubuntu-20.04 (5.4) and ubuntu-24.04 (6.8). Both `task_newtask_offset` rows
+     `MATCHES`: point 17's constants hold. Any `DIFFERS`: the program does not ship with those
+     constants. The kernel that differs is named, and the constant becomes per-kernel or the hook
+     changes.
+   - `--load-sensor` on ubuntu-20.04: accepted, so the three-program object passes the oldest
+     verifier. Refused: the refusal names the program, and point 17 goes back to its challenge.
+   - Point 4's scenario on ubuntu-24.04. `attribution: PASS` with `0 without one`, a `run: final
+     drain:` line and `resolver: 0 path(s) under the daemon's own /proc` means 17, 18 and 19 hold.
+     PASS with a non-zero unknown count means in-session processes escape `task_newtask`, and
+     which ones is in the WAL. FAIL with a zero unknown count means the join itself is wrong, not
+     its inputs.
+5. Point 20 (ADR first) and point 21 come after, and do not block point 11. Point 11 waits for
+   step 4's PASS.
 
 ## Fallen claims, with their lesson
 
@@ -658,6 +954,20 @@ an empty path (seq 17 and 52, both after `setlocale`); not yet explained.
   **Measured** in point 4's run 3: 88 of 98 opens, behind the stall of point 17.
 - That guest run 1's lost declarations are point 17's stall plus point 18's shutdown. Fits every
   number in that run; not reproduced on demand.
+- That `task_newtask` fires in the **parent's** context, so that the current tgid is the parent
+  (point 17). It is from `copy_process`, whose source is not in the installed headers. Point 17's
+  acceptance step 5 settles it: an in-session event whose `ppid` is its real parent.
+- That `task_newtask`'s offsets on 5.4 and 6.8 are 8 and 32 (point 17). Only the 7.2.15 headers were
+  read. `vm probe` settles it.
+- That older kernels declared `sched_process_fork`'s command names as fixed 16-byte arrays, so that
+  its offsets move across the matrix. It is from memory. Point 17's choice does not rest on it
+  alone: the 7.2.15 layout with `__string` and the missing thread/process distinction are both
+  read from the headers.
+- That a session process can leave its session cgroup by writing its pid into a `cgroup.procs` it
+  owns in the user's delegated tree, and so leave the sensor's view (not Landlock's or seccomp's,
+  which follow the task). Not measured. If a guest shows it, it becomes a numbered point.
+- That the caller's path page is resident by `sys_exit_openat`, because the kernel copied the path
+  during the syscall (point 21). Not measured.
 - ~~Whether GitHub's *non-provider patterns* scanning is free for a public repository (point 9).~~ **Not confirmed** by GitHub's documentation, and so treated as not free; point 9 covers the patterns locally.
 - That no consumer of `ts_ns` reads it as epoch time (point 1). The `grep` in point 1's
   verification settles it before the change.

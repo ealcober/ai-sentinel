@@ -21,7 +21,7 @@ made by an ancestor of the action, or by a child of one, **at or before** the ac
 
 ## Point 1 — Declarations and sensor events are stamped on different clocks
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented 2026-12-22.** `platform::boot_ns()` reads `CLOCK_BOOTTIME` and the declaration and supervised-open paths call it. The `ts_ns` consumers were checked first, as 2 says: `record.rs` compares relative times, `forensicd` prints the raw value, and `ring.rs` stamps a gap. None reads epoch time. `a_declaration_is_stamped_on_the_boot_clock` and `sensor_shaped_events_are_attributed` pass, `test-skeleton` passes, and plan §3.3 names the one clock.
 
@@ -72,9 +72,9 @@ guest, not before.
 
 ## Point 2 — Sensor events carry no parent process
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
-**Implemented 2026-12-22.** `ParentCache` in `crates/aisme-linux/src/sensor.rs` fills `ppid` at the drain with no allocation; `ParentCounts` reaches the daemon's run summary through `SessionSensor`. `cargo test -p aisme-linux parent`: 3 passed; `verify-budgets`: PASS. The BPF comment at `main.rs:185` names the fill and plan `F2.WS.02` carries it.
+**Implemented 2026-12-22.** `ParentCache` in `crates/aisme-linux/src/sensor.rs` fills `ppid` at the drain with no allocation; `ParentCounts` reaches the daemon's run summary through `SessionSensor`. `cargo test -p aisme-linux parent`: 3 passed then, 5 since point 17 added two; `verify-budgets`: PASS. The BPF comment at `main.rs:185` names the fill and plan `F2.WS.02` carries it.
 
 **1. Challenge.**
 - The BPF program leaves `ppid = 0`, and its comment says *"Ingest fills it from
@@ -129,14 +129,14 @@ guest, not before.
 - New: `a_vanished_process_has_no_parent_and_is_counted`, named so the acceptance
   filter below matches it.
 - The `I-22` allocation test (`F1.RT.03`) keeps passing, with the fill on its path.
-- Acceptance: `cargo test -p aisme-linux parent`, 3 passed; `cargo xtask verify-budgets` passes.
+- Acceptance: `cargo test -p aisme-linux parent`, 3 passed (5 since point 17's two tests); `cargo xtask verify-budgets` passes.
 
 **5. Documentation.** The BPF comment as above. Plan `F2.WS.02`'s row names the function. CHANGELOG
 *Fixed*. The fork-tracepoint upgrade becomes one sentence under F3 in the plan.
 
 ## Point 3 — `seal-trace` can only write the committed fixture
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented 2026-12-22.** `--out <dir>` goes through `target_dir`, which copies the fixture's manifest in as the template when the directory has none. `cargo test -p xtask seal`: 7 passed, including `seal_into_another_directory_leaves_the_fixture_alone`. Annex H's comment and the plan row name the flag; `annex_h.rs`'s comment, which named ADR-10, now names ADR-11.
 
@@ -161,7 +161,7 @@ the check. The existing six tests are unchanged. Acceptance: `cargo test -p xtas
 
 ## Point 4 — The join is proven in a guest before the host is used again
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Passed, run 4, 2026-12-22** (ubuntu-24.04, kernel 6.8, `aisme-agentd` `dae02b8672b5`, after points
 16–19). The verdicts, verbatim:
@@ -230,7 +230,7 @@ CHANGELOG.
 
 ## Point 5 — A session that fails to register is invisible
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented 2026-12-22.** `register` (`crates/aisme-cli/src/run.rs`) refuses, when `AISME_AGENTD_SOCKET` is set, both a connect failure and a refused registration. Run separately, because `cargo test` takes a single filter (*corrected:* the acceptance line below names two): `cargo test -p aisme-cli --test session -- explicit_socket` passes 1 and `-- no_socket_configured` passes 1, and neither skipped (`--nocapture` printed no `SKIP`). *Corrected:* a refused session leaves its empty cgroup until somebody removes it, exactly as the existing `--trap-openat` refusal does, because `aisme run` enters the cgroup before it registers; the tests remove it with `release`. `tools/reference-recording/rec.sh`'s smoke phase now removes the variable instead of pointing it at nothing. README *Monitor an agent* states the rule.
 
@@ -276,7 +276,7 @@ rule. CHANGELOG *Changed*.
 
 ## Point 6 — `aisme run` prints its banner on standard output
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented 2026-12-22.** The session line, the Landlock line and the `ended:` summary go to stderr. Every banner reader in `crates/aisme-cli/tests/session.rs` reads stderr: the helper `release`, the session-line lookup, and the four `ended:` lookups (six `release` call sites, not the four the plan counted). `nothing_to_run_is_refused_without_creating_a_session` checks for the session line on stderr, where its absence still means something. New: `the_supervised_commands_stdout_is_untouched`, where stdout is exactly `hi\n`. `cargo test -p aisme-cli`: all pass.
 
@@ -303,7 +303,7 @@ as above. Acceptance: `cargo test -p aisme-cli`, all pass.
 
 ## Point 7 — The daemon leaves its socket file behind
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented 2026-12-22.** `serve_with` records each bound socket's `(dev, ino)` in `BOUND`. On a clean exit, `ipc::remove_own_socket` removes the path only while it still names that socket; it is called from `finish`, which also prints point 2's line. `finish` was extracted because the additions pushed `run_slice` past clippy's 100-line limit, and the limit was kept. `cargo test -p aisme-agentd --test stop`: 4 passed, including `a_clean_exit_removes_its_own_socket_and_no_other`. Writing that test exposed point 14.
 
@@ -330,7 +330,7 @@ that one survives the exit. Acceptance: `cargo test -p aisme-agentd own_socket`,
 
 ## Point 8 — Inferred denials fill with `ps` reading other users' environments
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented 2026-12-22.** `docs/design/01_permission-model.md` §5.1 carries a *Shipped candidates* table, whose first row is this pattern with its figure. No code changes.
 
@@ -362,7 +362,7 @@ owned by another uid"*, with this measurement as its evidence. It is recorded an
 
 ## Point 9 — Secret scanning is a gate step, and `.gitignore` names the files it refuses
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented 2026-12-22**, as the new task `F0.GATE.09` (plan row added, since task ids are append-only). `toolchain_steps` (`xtask/src/gate.rs`) runs `secret_scan` with `--staged` at level `commit`, and with `--history` and `--self-test` at level `pr`; exit 1 and exit 2 are both `FAIL`. `.gitignore` names the credential files by name. SECURITY.md and the tool's README say the gate runs it. `cargo test -p xtask the_secret_scan_step`: 1 passed. *Ordering note:* the plan put the planted-`.env` canary through the real hook after the commit; the unit test already plants one in a throwaway repository and sees the step fail, so the hook canary stays a post-commit check.
 
@@ -412,7 +412,7 @@ push protection. CHANGELOG *Added*.
 
 ## Point 10 — ADR-11 records the attempts, and the last recording waits for point 4
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented 2026-12-22.** ADR-11 carries an *Amendment* that records attempts 2 and 3 with their causes (points 1, 2, 5, 7 and 14), the definition of a recording, and one final recording permitted only after point 4's `attribution: PASS`. `grep -c "attribution: PASS" docs/adr/11_*.md` → 1.
 
@@ -478,7 +478,7 @@ Then GATE F2.
 
 ## Point 12 — An unknown parent erased a known one in the recorder
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Emerged during implementation**, as a blocker for points 2 and 11.
 
@@ -518,7 +518,7 @@ to the wrong function. Rule 5 forbids fixing it in passing.
 
 ## Point 14 — `ipc: serving` was printed before the socket was bound
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Emerged during implementation**, as a blocker for points 4, 5 and 7, and for
 `tools/reference-recording`.
@@ -565,7 +565,7 @@ the same change. The 12 anchored ones were moved too, and `verify-docs` confirme
 
 ## Point 16 — The guest scenario passed on any single attributed action
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Emerged from the guest runs.** Point 4's step 4 asks that the `cat`'s open of `/etc/hostname`
 carry the declared token. The implementation checked `attributed ≥ 1`, and the guest printed PASS
@@ -585,7 +585,7 @@ WAL is tailed once, because `--tail --once` advances its cursor.
 
 ## Point 17 — The WAL's fsync runs in the hot loop, so the drain lags
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented, host half.** The steps below, as written: `CLONE_THREAD` and `is_new_process` in
 `aisme-ebpf-common`; `AISME_PARENTS`, `task_newtask` and `parent_of` in `aisme-ebpf`; three programs,
@@ -767,7 +767,7 @@ This point is therefore the parent taken in the kernel. The loop's latency is po
 
 ## Point 18 — Events still queued at shutdown are lost without a word
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented.** `FINAL_DRAIN_TICKS`, `drain_after_stop` and `final_drain` in
 `crates/aisme-agentd/src/main.rs`; the scenario prints the `final drain` line; CHANGELOG *Fixed*.
@@ -847,7 +847,7 @@ to `FINAL_DRAIN_TICKS`, and says so when that is not enough. CHANGELOG *Fixed*.
 
 ## Point 19 — Paths are resolved in the daemon's context, not the observed process's
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented**, on a corrected premise. The challenge below says a check on the **result** covers
 every route through `/proc/self`. Measured before implementing (`os.open(p, O_PATH)` then
@@ -1013,6 +1013,43 @@ it from *attributed*.
   declaring process (a hook) could be recorded as the harness's and kept out of the tool call.
   Whether the reference trace wants that is the format's question (`docs/20`).
 
+## Point 24 — The standalone `--serve-ipc` daemon leaves its socket file behind
+
+**Estado:** PENDIENTE
+
+**Emerged from the revision, not implemented.** Point 7 removes the daemon's own socket on the clean
+exit of `aisme-agentd --run`, after `SIGTERM` or `SIGINT` (`crates/aisme-agentd/src/main.rs`,
+`finish`). The standalone mode, `aisme-agentd --serve-ipc <path>` without `--run`, calls `ipc::serve`
+with a predicate that never stops (`main.rs`, `|| false`) and installs no signal handler. A
+`SIGTERM` ends it by the default disposition, and the file stays. Point 7 does not claim this mode,
+so this is not a deviation from it.
+- **Harm today:** small. Readiness is the `ipc: serving` line, never the file, and a later bind
+  removes a stale socket.
+- **Bias:** optimistic about readiness, for anything that polls the file.
+- **Falsified by:** the path absent after a `SIGTERM` to a standalone `--serve-ipc` daemon.
+- **Direction:** the same `stop_on_signals` and `remove_own_socket`, or drop the standalone mode if
+  nothing uses it outside tests.
+
+## Point 25 — Events the kernel drops are counted and never read
+
+**Estado:** PENDIENTE
+
+**Emerged from the revision, not implemented. Recommended before point 11.** The BPF program
+counts in `AISME_DROPS` every event it could not deliver: a full ring buffer, a full in-flight map,
+a failed parent insert (`crates/aisme-ebpf/src/main.rs:192`, `:196`, `:301`, `:354`). No user-space
+code reads that map. The only mention outside the program is an error message in
+`crates/aisme-linux/src/sensor.rs:363`. The ring holds 819 events, and the hot loop stalls 17 ms per
+fsync on a host (point 20). A session burst that fills the ring therefore loses events, and the run
+summary reports what was drained as if it were everything.
+- **Harm today:** possible and invisible. The one final recording ADR-11 allows could seal a trace
+  with missing actions, and nothing would say so.
+- **Bias:** optimistic, the direction rule 4 makes urgent.
+- **Falsified by:** a run summary that names the kernel's drop count. Zero means the recording is
+  complete on that count.
+- **Direction:** take `AISME_DROPS` from the loaded object (a `PerCpuArray`, summed over CPUs), and
+  print `sensor: N event(s) dropped in the kernel` beside point 2's parent line. `seal-trace`, or
+  the recording tool's `stop`, refuses or warns on a non-zero count.
+
 ---
 
 ## Order and measurements
@@ -1086,3 +1123,61 @@ it from *attributed*.
 - ~~Whether GitHub's *non-provider patterns* scanning is free for a public repository (point 9).~~ **Not confirmed** by GitHub's documentation, and so treated as not free; point 9 covers the patterns locally.
 - That no consumer of `ts_ns` reads it as epoch time (point 1). The `grep` in point 1's
   verification settles it before the change.
+
+---
+
+## Revision (challenge-revision), 2026-12-22 — audited, not sealed
+
+**Scope.** The points with code or documentation in `6641b43`, `d0a1fdf`, `b019812` and `0613ed3`:
+1–10, 12, 14 and 16–19, audited against the code as of `0613ed3`. All sixteen are `AUDITADO`.
+
+**Not sealed, by rule.** A seal needs every point `AUDITADO`. Point 11 is `BLOQUEO`: the final host
+recording is the owner's, and it is the step after this revision. Points 13, 15 and 20–25 are
+`PENDIENTE` by decision or as they emerged; point 25 is recommended before point 11, because the
+recording cannot be repeated. The seal belongs to the run that closes point 11.
+
+**Reversion, real and not mental.** Each point's production change was undone on a clean tree, its
+tests were run, and the change was restored with `git checkout`. Every one failed with the fix
+undone:
+
+| Point | Change undone | Test that failed |
+|---|---|---|
+| 1 | the declaration stamped on the wall clock | `a_declaration_is_stamped_on_the_boot_clock` |
+| 2 | `/proc` read returns nothing | 3 of the 5 `parent` tests |
+| 3 | `--out` ignored | `seal_into_another_directory_leaves_the_fixture_alone` |
+| 5 | explicit socket not enforced | `an_explicit_socket_that_does_not_answer_refuses_the_session` |
+| 6 | the session line on stdout | `the_supervised_commands_stdout_is_untouched` |
+| 7 | own socket never removed | `a_clean_exit_removes_its_own_socket_and_no_other` |
+| 9 | the scan always passes | `the_secret_scan_step_fails_on_a_finding`; and with a planted `.env`, the pre-commit hook itself exits 1 with `FAIL tools/secret-scan/secret-scan.sh --staged` |
+| 12 | a zero parent overwrites a known one | `an_unknown_parent_does_not_erase_a_known_one` |
+| 14 | `ipc: serving` printed before the bind (window widened by 50 ms) | `the_serving_line_comes_after_the_bind` |
+| 17 | the kernel's parent overwritten; threads counted as processes | `a_parent_from_the_kernel_is_kept_and_counted`; `only_a_new_process_is_recorded_as_a_child` |
+| 18 | the final drain drains nothing | both `final_drain` tests |
+| 19 | the alias check removed | `a_path_through_the_daemons_own_proc_is_left_unresolved` |
+
+Points 4 and 16 are guest checks (point 4's run 4), and 8 and 10 are documentation, checked by
+`verify-docs` and by reading the design document's row.
+
+**Acceptance criteria, run as written.** All pass. Point 2's count reads 5 where it says 3 (below).
+Suite: `cargo test --workspace`, 425 passed, 0 failed. Clippy `-D warnings` is clean, `fmt` is
+clean, and `verify-docs`, `verify-budgets`, `verify-layering` and `test-skeleton` all PASS.
+
+**Findings.**
+- MENOR, remediated: README said 405 tests; 425.
+- MENOR, remediated: point 2's acceptance said 3 `parent` tests; 5 since point 17.
+- New, not a deviation: point 24 (the standalone `--serve-ipc` mode leaves its socket).
+- New, recommended before point 11: point 25 (kernel drops are counted and never read).
+- Wiring checked: the callers of every changed symbol (`boot_ns`, `ParentCounts::snapshot`,
+  `ParentCache::fill`, `PROGRAMS`, `parents_report`, `drain_after_stop`, `final_drain`,
+  `RealpathResolver::resolve`, `secret_scan`, `target_dir`, `remove_own_socket`) compile against the
+  new contracts, and none is left unused. No `ts_ns` consumer reads it as epoch time. No script
+  reads `aisme run`'s banner from stdout alone.
+
+**Constraints that hold from here.**
+- Every producer stamps `CLOCK_BOOTTIME`.
+- A session process's parent comes from `AISME_PARENTS`, and `/proc` serves only processes created
+  outside a session.
+- The resolver never answers from the daemon's own `/proc`, and never resolves a relative path.
+- A stop by signal drains before it reports.
+- A named `AISME_AGENTD_SOCKET` makes registration mandatory.
+- The gate scans for credentials at every commit.

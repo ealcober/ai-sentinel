@@ -68,6 +68,9 @@ pub struct ResolverCounts {
     /// Entries dropped to make room. An unbounded cache is a slow leak on a
     /// 50 MB budget and a silent one, so the evictions are counted.
     pub evictions: u64,
+    /// Questions put to the kernel (cache misses that reached `ask_kernel`);
+    /// a refused relative or self path never gets this far.
+    pub lookups: u64,
     /// Time spent asking the kernel, over every cache miss, in nanoseconds
     /// (`docs/22` point 30). A hit costs about 600 ns and is not timed.
     pub miss_nanos: u64,
@@ -342,7 +345,7 @@ impl PathResolver for RealpathResolver {
         Some(format!(
             "run: resolver {} µs in {} kernel lookup(s), longest {} µs; {} cache hit(s), {} unresolved",
             c.miss_nanos / 1_000,
-            c.misses + c.unresolved,
+            c.lookups,
             c.miss_nanos_longest / 1_000,
             c.hits,
             c.unresolved
@@ -377,6 +380,7 @@ impl PathResolver for RealpathResolver {
         // path the kernel's dentry cache does not hold reads metadata from disk.
         let asked = std::time::Instant::now();
         let answer = self.ask_kernel(&key[..klen], &mut out);
+        self.counts.lookups += 1;
         let spent = u64::try_from(asked.elapsed().as_nanos()).unwrap_or(u64::MAX);
         self.counts.miss_nanos = self.counts.miss_nanos.saturating_add(spent);
         self.counts.miss_nanos_longest = self.counts.miss_nanos_longest.max(spent);
@@ -540,6 +544,11 @@ mod tests {
         assert!(r
             .report()
             .is_some_and(|line| line.contains("3 kernel lookup(s)")));
+        // A refused path reaches no kernel and is not counted as a lookup.
+        let mut buf = [0u8; MAX_PATH];
+        buf[..8].copy_from_slice(b"relative");
+        assert_eq!(r.resolve(&mut buf, 8), None);
+        assert_eq!(r.counts().lookups, 3, "a refusal was counted as a lookup");
         let _ = fs::remove_dir_all(&d);
     }
 

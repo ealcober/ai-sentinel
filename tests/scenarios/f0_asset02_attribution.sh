@@ -11,11 +11,12 @@
 # no sensor event carried its parent process (docs/22 points 1 and 2). This
 # scenario is the cheap place to find that out, before the host is used again.
 #
-# The topology is the real one. The "agent" is the shell under `aisme run`; it
-# runs the pre-tool hook (`aisme declare`, fed the JSON Claude Code's hook
-# sends), then the tool (a shell that runs `cat`), then the post-tool hook — so
-# the hook and the tool are siblings under the agent, and the `cat` is a
-# grandchild the recorder reaches only by walking two parent links.
+# The topology is Claude Code's, read from a host recording's own process tree
+# (docs/22 points 28 and 29). The "agent" is the shell under `aisme run`. It runs
+# each hook through `sh -c` (so a declarer's parent is a hook shell), the tool as
+# its direct child (which bursts through `find | xargs cat`), a server it started
+# before the call, and an open of its own. The tool's processes are the agent's
+# descendants; the hooks never are.
 #
 # The script decides and prints its own verdict (the lesson of the offset probe
 # in xtask/src/vm.rs): a check that leaves the comparison to a person is the one

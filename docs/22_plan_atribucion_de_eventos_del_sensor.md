@@ -1697,7 +1697,7 @@ something is missing when nothing is.
 
 ## Point 28 — The recorder misses Claude Code's hook topology
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented.** In `crates/aisme-agentsim/src/record.rs`:
 - `agent_of`, `births`, the `Known` context, and `attribute` with the ancestor-own rule first and
@@ -1820,7 +1820,7 @@ All 72 declarations share the same grandparent: `claude`, 917273.
 
 ## Point 29 — The guest scenario reproduces Claude Code's topology and its bursts
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented, host half.** `tests/scenarios/f0_asset02_attribution.sh` writes the agent as a
 script, `agent.sh`, with:
@@ -1903,7 +1903,7 @@ point 4 keeps runs 1–6 as they ran.
 
 ## Point 30 — The kernel drops events when a tick runs long
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented, host half.**
 - `AISME_EVENTS` is 4 MiB, with its arithmetic in the doc comment.
@@ -1926,6 +1926,12 @@ Measured:
 - The extra argument pushed `run_slice` past clippy's 100 lines (105). The control socket's
   thread start moved into `spawn_control_plane`, a unit with its own job, and its comments moved
   with it.
+
+**Revision, 2026-12-22:** `report()` counted misses plus unresolved paths as kernel lookups,
+and unresolved includes refusals (relative and self paths) that never reach the kernel.
+`ResolverCounts::lookups` counts the questions actually put to `ask_kernel`, and the test checks
+that a refusal adds none. Run 7's 3 919 is therefore the old count. The next summary shows the
+real one.
 
 **Guest half, measured in run 7:**
 - `sensor: 0 event(s) dropped in the kernel`;
@@ -1996,7 +2002,7 @@ reserve/commit, 4 MiB". CHANGELOG *Fixed*.
 
 ## Point 31 — One further recording, under an amendment to ADR-11
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Decided 2026-12-22 by the owner:** one further recording, on the three conditions below.
 **Implemented on a corrected premise.** Step 3 below calls for a second *Amendment* to ADR-11. But
@@ -2056,7 +2062,7 @@ numbering.
 
 ## Point 32 — The recording tool names a superseded ADR and hides its own lines
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented.**
 - `start` refuses a non-empty `wal` naming ADR-14, and prints the command that moves the attempt
@@ -2095,7 +2101,7 @@ recording and says how to move it aside.
 
 ## Point 33 — The three-program object on the oldest kernel F2 supports
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Nothing to implement**: step 3 is "no code". **Measured 2026-12-22** on debian-11
 (`5.10.0-46-cloud-amd64`):
@@ -2124,7 +2130,7 @@ rows `MATCHES`, and `cargo xtask vm run debian-11 --with-dist -- "/usr/lib/aisme
 
 ## Point 34 — A session whose scope covers the cgroup filesystem can leave its cgroup
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented.** In `crates/aisme-cli/tests/session.rs`:
 - the `leaves_its_cgroup` helper;
@@ -2469,3 +2475,51 @@ eBPF, which no host test can load (`I-12`); its guest run gave `paths: 0 empty`.
 - No discarded event consumes a sequence number.
 - Every plan citation is anchored and checked.
 - A hook's own actions are never a tool call's.
+
+---
+
+## Revision (challenge-revision), 2026-12-22, third round — audited, not sealed
+
+**Scope.** `2116b1c` (points 28–35) and `30a5126`, against the code as of `30a5126`. Points 28–34
+are `AUDITADO`.
+
+**Not sealed, by rule.**
+- Point 11 (attempt 5, the recording) and point 35 (`docs/21`'s own run) are `BLOQUEO`.
+- Point 36 (a burst that stresses the ring) is `PENDIENTE`.
+
+**Reversion, real.** Each change undone on a clean tree, its test run, and restored with
+`git checkout`:
+
+| Point | Change undone | Test that failed |
+|---|---|---|
+| 28 | no agent (ancestry only) | `a_hook_run_through_a_shell_is_attributed`, `a_child_born_before_the_call_is_background`, `a_hooks_declaration_explains_the_actions_of_its_sibling`, `a_spurious_end_does_not_close_another_call` |
+| 28 | no birth guard | `a_child_born_before_the_call_is_background` |
+| 28 | the agent's own action not set apart | `the_agents_own_open_is_counted_as_the_agent` |
+| 28 | hook shells not harness | `a_hook_run_through_a_shell_is_attributed` |
+| 30 | misses not timed | `the_resolver_times_its_misses` |
+
+- **29, 31 and 33** are a guest scenario, an ADR and a guest run, verified in run 7 and on debian-11.
+- **32:** a scratch `REC` gets the ADR-14 refusal, with exit 1.
+- **34:** the tests characterise kernel and Landlock behaviour, with no production change to
+  revert; 2 passed.
+- **28's acceptance offline on `discarded-4`:** 10 858 attributed, re-run in this revision.
+- **13:** `cargo doc` 2/0.
+
+**Findings, all MENOR, remediated.**
+- The recorder's module comment omitted the agent rule.
+- The scenario's header described the earlier topology (hooks run directly by the agent).
+- A test comment called the direct-hook topology "the topology a real agent has".
+- `report()` overstated kernel lookups (point 30, above).
+
+A process error of mine, recorded: an ad-hoc `sed` canary on uncommitted code, against rule 12. It
+was inert: placed after the early return, so it tested nothing. It was removed by hand, and the
+diff was checked back to the intended change. The canary on the lookup count runs after the
+commit.
+
+**Constraints that hold from here.**
+- An action is a tool call's only through ancestry, or through the agent rule with one call in
+  flight and a child born in it.
+- The agent's own actions and pre-call children are never attributed.
+- The ring is 4 MiB.
+- The resolver reports what it cost.
+- A scope that covers `/sys/fs/cgroup` is a known gap, tested.

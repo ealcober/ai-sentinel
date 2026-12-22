@@ -7,7 +7,11 @@
 //! actions at all. This module performs the join the project already designed
 //! for it — `declareToolCall` carries the intent while the sensor records the
 //! actions, and an action belongs to the declaration made by a process in its
-//! own **ancestry**.
+//! own **ancestry** — or, when exactly one call is in flight, to that call, if
+//! the action descends from the **agent** that spawns the hooks and was born in
+//! the call (`docs/22` point 28). The agent is found from the declarers' lineage
+//! (Claude Code runs each hook through `sh -c`), and its own actions and those
+//! of children born before the call are counted and never attributed.
 //!
 //! **Why ancestry and not time.** The obvious rule — "the most recent
 //! declaration" — is right only while one tool call runs at a time. Two
@@ -957,11 +961,12 @@ mod tests {
 
     /// **A pre-tool hook explains its sibling's actions.**
     ///
-    /// This is the topology a real agent has: the supervisor, the agent, and
-    /// the hook and the tool as two **children** of the agent. The hook is
-    /// never an ancestor of the process its tool spawns, so before the
-    /// declaration carried its parent this recording attributed nothing —
-    /// measured, 55 of 55 actions unattributed in a real session.
+    /// The topology of a harness that runs `aisme declare` directly: the hook
+    /// and the tool are two **children** of the agent, and the hook is never an
+    /// ancestor of the process its tool spawns, so ancestry alone attributes
+    /// nothing here and the agent rule does. Claude Code adds a hook shell
+    /// between the agent and the declarer, covered by
+    /// `a_hook_run_through_a_shell_is_attributed`.
     #[test]
     fn a_hooks_declaration_explains_the_actions_of_its_sibling() {
         let events = vec![

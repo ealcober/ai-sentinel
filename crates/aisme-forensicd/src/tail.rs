@@ -133,8 +133,8 @@ pub fn render(event: &RawEvent) -> String {
         |k| format!("{k:?}"),
     );
     let mut line = format!(
-        "seq={} ts={} tgid={} pid={} kind={kind}",
-        event.seq, event.ts_ns, event.tgid, event.pid
+        "seq={} ts={} tgid={} pid={} ppid={} kind={kind}",
+        event.seq, event.ts_ns, event.tgid, event.pid, event.ppid
     );
     if let Some(Payload::File(file)) = event.payload() {
         use std::fmt::Write as _;
@@ -303,10 +303,13 @@ mod tests {
         event.seq = 7;
         event.tgid = 42;
         event.pid = 43;
+        event.ppid = 41;
         event.kind = EventKind::FileOpen.code();
         let line = render(&event);
         assert!(line.contains("seq=7"), "{line}");
         assert!(line.contains("tgid=42"), "{line}");
+        // The parent is what an ancestry walk starts from; 0 means unknown.
+        assert!(line.contains("ppid=41"), "{line}");
         assert!(line.contains("FileOpen"), "{line}");
         // An observed open says nothing about outcome or inference.
         assert!(

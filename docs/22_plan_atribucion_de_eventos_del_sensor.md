@@ -164,6 +164,21 @@ the check. The existing six tests are unchanged. Acceptance: `cargo test -p xtas
 
 **BLOQUEO:** the guest run itself, which the owner launches: `cargo xtask vm run ubuntu-24.04 --with-dist -- "$(cat tests/scenarios/f0_asset02_attribution.sh)"`. It must print `attribution: PASS`. The scenario exists, and its mechanics were dry-run on the host with the sensor taken out (no BPF loaded). The daemon was ready on its `ipc: serving` line, the session registered, the hook's two payloads landed (`1 tool call`), the summary parsed, and with no sensor the verdict was the expected `FAIL … did not meet` with the WAL head. The declarations in that WAL carry `ts=21993712683941`, the boot clock, which shows point 1 end to end through the real binaries. Found by the dry run and fixed: the binary path inside the agent shell was unquoted, so a path with a space split.
 
+**Guest runs, 2026-12-22**, on the same binaries (`aisme-agentd` `05c0ffdc9269`):
+1. `tool calls: 0`, 10 opens, all with a parent. No declaration reached the WAL, and no open
+   after the agent shell's start did either. Explained by points 17 and 18.
+2. With a socket probe added *before* the hook: `attribution: PASS`, `attributed: 1`, 88 of 98
+   opens without a parent.
+3. With the probe moved *after* the hook and the WAL printed with `ppid`: `attribution: PASS`,
+   `attributed: 1`. The tool's own opens, 34 of them (the `sh` and the `cat`, seq 12–45), all
+   read `ppid=0` and none was attributed. The one that counted was a hook's. All 88 opens after
+   seq 10 were written in **one** tick, after the two declarations, which arrived between seq 11
+   and seq 12: the loop did not tick for at least 37 ms (point 17).
+
+Both PASS verdicts are void. The implementation checked `attributed ≥ 1`, where step 4 below asks
+for the `cat`'s open to carry the token (point 16). The scenario now requires every open between
+the two declarations, less the end hook's own, to be attributed.
+
 *Corrected during implementation:* step 3 below planned `cargo xtask seal-trace … --out` inside the guest. The guest has no cargo; `--with-dist` stages every workspace binary except `xtask` (`xtask/src/vm.rs`, `build_dist_static`). The scenario therefore runs `aisme-agentsim --to-trace`, which recovers the trace with the same `record::from_events` that `seal-trace` uses, and computes `attributed` as actions − tool calls − unattributed − ambiguous.
 
 **1. Challenge.** Attempt 3 spent a host sensor load to find a defect a guest could have found.
@@ -532,6 +547,83 @@ the same change. The 12 anchored ones were moved too, and `verify-docs` confirme
 - **Fix, to choose:** cite rows by task id instead of line, or extend the `verify-docs` check to
   bare `:NNNN` citations of the plan.
 
+## Point 16 — The guest scenario passed on any single attributed action
+
+**Estado:** IMPLEMENTADO
+
+**Emerged from the guest runs.** Point 4's step 4 asks that the `cat`'s open of `/etc/hostname`
+carry the declared token. The implementation checked `attributed ≥ 1`, and the guest printed PASS
+twice with none of the tool's 34 opens attributed: the one that counted was a hook's own.
+- **Harm today:** yes. The scenario gates point 11, the single recording ADR-11 allows.
+- **Bias:** optimistic.
+- **Falsified by:** a PASS whose WAL shows a tool open with `ppid=0` left unattributed.
+
+**Implemented** in `tests/scenarios/f0_asset02_attribution.sh`. The expected opens are counted
+from the WAL itself (`forensicd --tail`, now with `ppid=`): every open between the start and the
+end declaration, less the end hook's own. PASS needs `attributed ≥ expected ≥ 1`. The trace
+carries a hash of the arguments and not the path, so the WAL is the only place that says which
+open was the tool's. Checked on an excerpt of run 3's WAL: 2 expected, which is correct for the
+excerpt (seq 12 and 45 in the window; the end hook and the probe outside it). Also: the probe
+runs last, so the hook keeps Claude Code's timing; the daemon's summary lines are printed; the
+WAL is tailed once, because `--tail --once` advances its cursor.
+
+## Point 17 — The WAL's fsync runs in the hot loop, so the drain lags
+
+**Estado:** PENDIENTE
+
+**Emerged from the guest runs.** `WalSink` fsyncs once per tick that wrote anything
+(`crates/aisme-agentd/src/wal.rs:9-12`), on the loop's own thread. The comment at the loop
+(`crates/aisme-agentd/src/main.rs`, "Nothing in the loop blocks") is false. Measured with the new
+`run: longest tick` line, on the host with no sensor: **17 429 µs** for a tick with one event,
+against a 1 ms budget. In the guest the loop stalled for at least 37 ms (point 4, run 3). While
+it stalls, short-lived processes exit, and the drain's `/proc` read finds nothing: 88 of 98
+opens without a parent, including every open of the tool.
+- **Harm today:** yes. It voids attribution for exactly the processes a tool call is made of, and
+  delays every event behind a disk round trip.
+- **Bias:** conservative for attribution (unattributed rather than misattributed). Optimistic
+  about the loop's latency, which `main.rs` claims and does not have.
+- **Falsified by:** `longest tick` under the budget in a guest run with the sensor.
+- **To decide, with an ADR,** because it touches durability (`F1.RT.05`):
+  1. fsync off the loop (group commit on a timer or a writer thread), which keeps one tick's
+     events at risk;
+  2. the parent taken in the kernel, at fork (`sched_process_fork` gives parent and child with
+     no CO-RE) or at the event (`bpf_get_current_task`), so drain latency stops mattering.
+
+  The two are not exclusive. 2 fixes attribution under any load, and 1 fixes the loop.
+
+## Point 18 — Events still queued at shutdown are lost without a word
+
+**Estado:** PENDIENTE
+
+**Emerged from the guest runs.** The loop ends on `stop_requested()` after the current tick
+(`crates/aisme-agentd/src/main.rs`). Nothing drains the ring or the declaration channel again,
+and the summary reports what was drained as if it were everything. Guest run 1 fits: a stall
+longer than the second before `SIGTERM` (point 17, first fsync on a just-booted disk) left both
+declarations and every open after seq 10 queued, and none reached the WAL.
+- **Harm today:** yes. A recording loses its tail, and the summary does not say so.
+- **Bias:** optimistic. It reports a complete drain.
+- **Falsified by:** a run whose final summary counts the events that remained queued at stop, and
+  shows them written.
+- **Fix:** after the loop, tick until a tick drains nothing (bounded), then report.
+
+## Point 19 — Paths are resolved in the daemon's context, not the observed process's
+
+**Estado:** PENDIENTE
+
+**Emerged from the guest runs.** `RealpathResolver` opens the path as the observed process wrote
+it, but **from the daemon** (`crates/aisme-linux/src/resolve.rs:5`). `/proc/self/...` becomes the
+daemon's own pid: run 3 recorded `aisme declare`'s `/proc/self/maps` as `/proc/1053/maps`, and
+1053 is `aisme-agentd`. The result is cached by the written path, so every later process gets the
+same answer. A relative path resolves against the daemon's working directory. Two opens recorded
+an empty path (seq 17 and 52, both after `setlocale`); not yet explained.
+- **Harm today:** yes. The WAL records files the process did not open. A policy on `/proc/<pid>`
+  of another process would fire on the agent's own `/proc/self`.
+- **Bias:** both. A false positive on `/proc/self`, a false negative wherever the daemon's view
+  differs (mount namespace, working directory).
+- **Falsified by:** a guest run whose WAL shows `/proc/<the opener's tgid>/maps` for the hook.
+- **Fix, to decide:** resolve through `/proc/<tgid>/root` and `/proc/<tgid>/cwd` (a race with exit,
+  like point 2), or record the path unresolved and say so.
+
 ---
 
 ## Order and measurements
@@ -551,11 +643,21 @@ the same change. The 12 anchored ones were moved too, and `verify-docs` confirme
   first.
 - *"`start` waits for the daemon"* (my script): it waited for a file. Lesson: readiness is what
   the component says, never the existence of an artefact it may have left behind.
+- *"The parent fill leaves few events without a parent"* (point 4's prediction): 88 of 98. Lesson:
+  a fill that races process exit is only as good as the drain's latency, and that latency was
+  claimed (`main.rs`: "Nothing in the loop blocks"), never measured.
+- *"`attribution: PASS`"* (guest runs 2 and 3): the check accepted any single action, where the
+  plan asked for the tool's own. Lesson: when implementing an acceptance check, a weaker predicate
+  than the plan's is a defect, not a simplification.
+- *"The probe tells where the declaration was lost"* (mine, run 2): placed before the hook, it
+  changed the hook's timing. Lesson: a probe goes where it cannot move what it measures.
 
 ## Register of claims not verified
 
-- How many short-lived processes exit before their first event is drained (point 2). Point 4
-  measures it.
+- ~~How many short-lived processes exit before their first event is drained (point 2).~~
+  **Measured** in point 4's run 3: 88 of 98 opens, behind the stall of point 17.
+- That guest run 1's lost declarations are point 17's stall plus point 18's shutdown. Fits every
+  number in that run; not reproduced on demand.
 - ~~Whether GitHub's *non-provider patterns* scanning is free for a public repository (point 9).~~ **Not confirmed** by GitHub's documentation, and so treated as not free; point 9 covers the patterns locally.
 - That no consumer of `ts_ns` reads it as epoch time (point 1). The `grep` in point 1's
   verification settles it before the change.

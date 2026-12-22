@@ -328,18 +328,29 @@ fn run_slice(dir: &std::path::Path, rest: &[String]) -> std::io::Result<()> {
         Some(n) => println!("run: wal {}, {n} tick(s)", segment.display()),
         None => println!("run: wal {}, until SIGTERM or SIGINT", segment.display()),
     }
-    // The tick budget, and the pace. Nothing in the loop blocks — a sensor with
-    // no events returns immediately — so without this the loop spins a core
+    // The tick budget, and the pace. No sensor blocks — one with no events
+    // returns immediately — but the WAL's per-tick fsync does: measured at 17 ms
+    // on a host, against this 1 ms budget (`docs/22` point 17). Without the
+    // pace an idle loop spins a core
     // flat out, burns the §2.22 CPU budget on nothing, and drains no more
     // events for having tried. An idle tick sleeps what it did not spend; a
     // busy one does not sleep at all, so throughput under load is unaffected.
     let budget = Duration::from_millis(1);
     let mut totals = aisme_core::engine::TickReport::default();
+    // The longest tick, which tick it was and what it drained. A loop that
+    // stops ticking drains late, and a late drain asks `/proc` about processes
+    // that have already exited (`docs/22` point 17): one line in the summary
+    // tells a stalled loop from a sensor that delivered late.
+    let mut longest = (Duration::ZERO, 0u64, 0usize);
     let mut tick = 0;
     while ticks.is_none_or(|n| tick < n) && !runtime::stop_requested() {
         let started = std::time::Instant::now();
         match engine.tick(resolver.as_mut(), budget, tick) {
             Ok(report) => {
+                let spent = started.elapsed();
+                if spent > longest.0 {
+                    longest = (spent, tick, report.drained);
+                }
                 if report.drained == 0 {
                     if let Some(left) = budget.checked_sub(started.elapsed()) {
                         std::thread::sleep(left);
@@ -360,18 +371,29 @@ fn run_slice(dir: &std::path::Path, rest: &[String]) -> std::io::Result<()> {
     if runtime::stop_requested() {
         println!("run: stopped by signal after {tick} tick(s)");
     }
+    finish(&totals, longest, parents.as_deref(), own_socket.as_deref());
+    Ok(())
+}
+
+/// The end of a clean run: its accounting, the longest tick (`docs/22` point
+/// 17), the parent-fill line where a kernel sensor ran (point 2), and the
+/// removal of the socket this daemon bound (point 7).
+fn finish(
+    totals: &aisme_core::engine::TickReport,
+    longest: (std::time::Duration, u64, usize),
+    parents: Option<&platform::SessionSensor>,
+    own_socket: Option<&str>,
+) {
     println!(
         "run: {} event(s) drained, {} path(s) resolved, {} unresolved, {} finding(s)",
         totals.drained, totals.resolved, totals.unresolved, totals.findings
     );
-    finish(parents.as_deref(), own_socket.as_deref());
-    Ok(())
-}
-
-/// The end of a clean run, after its accounting: the parent-fill line where a
-/// kernel sensor ran (`docs/22` point 2), and the removal of the socket this
-/// daemon bound (point 7).
-fn finish(parents: Option<&platform::SessionSensor>, own_socket: Option<&str>) {
+    println!(
+        "run: longest tick {} µs (tick {}, {} event(s))",
+        longest.0.as_micros(),
+        longest.1,
+        longest.2
+    );
     if let Some(line) = parents.and_then(platform::SessionSensor::parents_report) {
         println!("{line}");
     }

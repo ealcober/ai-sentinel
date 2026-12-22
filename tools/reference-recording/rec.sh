@@ -119,7 +119,15 @@ stop)
        'del(.hooks) as $rest | $rest' "$SETTINGS" > "$REC/settings.restored.json" && mv "$REC/settings.restored.json" "$SETTINGS"
     echo "hook removed from $SETTINGS"
   fi
-  tail -3 "$REC/agentd.log"
+  # The daemon's own summary lines, by name: a fixed `tail` loses the `drained`
+  # line whenever the summary grows (docs/22 point 25).
+  grep -E '^(run: (stopped|final drain|[0-9]+ event)|sensor: )' "$REC/agentd.log"
+  # Events the kernel could not deliver never reach the WAL, so nothing below
+  # can count them: only the daemon's line can (docs/22 point 25).
+  DROPPED=$(sed -n 's/^sensor: \([0-9]*\) event(s) dropped in the kernel.*/\1/p' "$REC/agentd.log")
+  if [ -n "$DROPPED" ] && [ "$DROPPED" -gt 0 ]; then
+    echo "rec: $DROPPED event(s) were dropped in the kernel; this recording is incomplete"
+  fi
   # A copy without the tail cursor: --tail --once advances it (docs/21 point 7).
   rm -rf "$REC/wal.peek"; cp -r "$REC/wal" "$REC/wal.peek"; rm -f "$REC/wal.peek/.forensicd-cursor"
   "$BIN/aisme-forensicd" --tail "$REC/wal.peek" --once > "$REC/wal.txt" 2>&1
@@ -133,6 +141,17 @@ stop)
   ;;
 seal)
   [ -f "$REC/stopped" ] || die "stop first"
+  # A recording the kernel dropped events from is not the complete reference,
+  # and it cannot be repeated (ADR-11): refuse, and leave the decision to the
+  # person, with the number (docs/22 point 25). With no sensor there is nothing
+  # to drop. `cargo xtask seal-trace` stays available by hand.
+  if grep -q '^sensor: attached' "$REC/agentd.log"; then
+    DROPPED=$(sed -n 's/^sensor: \([0-9]*\) event(s) dropped in the kernel.*/\1/p' "$REC/agentd.log")
+    [ -n "$DROPPED" ] || die "the daemon's log has no drop count; the recording's completeness is unknown"
+    [ "$DROPPED" -eq 0 ] || die "$DROPPED event(s) were dropped in the kernel; not sealing an incomplete recording"
+  else
+    echo "rec: no sensor ran, so there is no drop count to check"
+  fi
   MODEL="${2:-$(jq -r '.model // empty' "$REC/settings.before.json")}"
   [ -n "$MODEL" ] || die "give the model: bash $0 seal <model>"
   AGENT="Claude Code $(claude --version | awk '{print $1}')"

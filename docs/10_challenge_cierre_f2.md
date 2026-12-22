@@ -134,8 +134,8 @@ None. A coherence review is not a property of the product. What it does owe, and
   cites them rather than copying them, which is the whole reason it exists.
 
 **Closing.** Verified against `docs/05_challenge_ampliacion_f2.md` (thirteen points, 9–12 covering
-exactly what this document was asked to amplify), plan `:1643` (the gate block, now with
-`--with-dist` and still without `--trap-openat`), plan `:1609` (F2's one policy), plan `:1360`
+exactly what this document was asked to amplify), plan §“Why each seam matters” (the gate block, now with
+`--with-dist` and still without `--trap-openat`), plan §“Scope — deliberately minimal” (F2's one policy), `F0.ASSET.02` row (`:1373`)
 (`F0.ASSET.02`'s recording, due after `F2.WS.08`), `xtask/src/annex_h.rs:74,380` with both commands
 measured at **exit 3**, `budgets.toml:119`, and a grep for Landlock syscalls returning only policy
 key names. **One claim of the request fell**: three of the four items were already amplified, so
@@ -316,7 +316,7 @@ order is decided by what unblocks what and by what would otherwise be measured t
    measures has stopped changing. `docs/05` point 9 specifies it, and Annex H already assigns it
    `bench-t0`.
 6. **The reference-trace recording** (`F0.ASSET.02`, finding 4). It must be **before**
-   the gate: plan `:1360` says so, and it is recorded in observe-only mode so that making it
+   the gate: `F0.ASSET.02` row (`:1373`) says so, and it is recorded in observe-only mode so that making it
    perturbs nothing.
 7. **GATE F2.**
 
@@ -371,7 +371,7 @@ GATE F2's guest lines therefore carry `--policy`, and the plan's block now says 
 - Plan `:1609`'s scope row: whichever of the two the owner answers.
 - `docs/ai/STATE.md` *Next up*: the six steps in the order above, each naming the document that
   specifies it — `docs/05` points 9, 10, 11 for the tasks, this document's point 2 for the cgroup,
-  plan `:1360` for the recording.
+  `F0.ASSET.02` row (`:1373`) for the recording.
 - Nothing else. The three remaining tasks are implemented from `docs/05`, unchanged.
 
 ### 4. Tests
@@ -389,7 +389,7 @@ verbatim**, as plan §3.7.1's F2 row requires (*"the GATE F2 output recorded in 
 - `docs/ai/STATE.md`: the order, and afterwards the gate's output.
 - `docs/CHANGELOG.md`: one line per task as each closes.
 
-**Closing.** Verified against plan `:1643` (the gate block as it stands), `:1609` (F2's policy
+**Closing.** Verified against plan §“Why each seam matters” (the gate block as it stands), `:1609` (F2's policy
 row), `:1360` (the recording's timing), `docs/05` points 9–11 (the three remaining
 specifications, unchanged since 2026-09-07), `crates/aisme-cli/src/run.rs`'s `pre_exec` (the seam
 `F2.WS.11` needs, already present), and both gate commands measured at **exit 3**. **Nothing of
@@ -405,9 +405,9 @@ user-space deny is added to the enforcer, which is the copy of F3 `docs/06` poin
 |---|---|
 | 1 | Three of the four things it was asked to amplify **already are**, in `docs/05` points 9–11; the gate would **deny nothing** as written, because trapping became opt-in after it; the gate asks for two verdicts the daemon cannot reach; and `F0.ASSET.02`'s recording is due now and invisible |
 | 2 | The cgroup is released by **`agentd`**, on `poll` of `cgroup.events` — not by a sweeper and not by the process `exec` replaced. The listener becomes optional so an unsupervised session is still watched, and the client's path is validated because it becomes a filesystem operation |
-| 3 | The order: **`F2.WS.05`'s compiled-policy half first**, then `.11`, the cgroup, `.10`, `.09`, the recording, the gate. The supervisor evaluates the compiled policy — plan `:1638` reserves only *kernel-side* evaluation for F3, and a compiled `deny` cannot be answered away while a timeout-deny depends on nobody answering. **The policy is the daemon's, not the session's**: one the supervised party could choose is not enforcement, and the lowered trie is not the policy — it drops the globs, including the escalate rule the gate tests |
+| 3 | The order: **`F2.WS.05`'s compiled-policy half first**, then `.11`, the cgroup, `.10`, `.09`, the recording, the gate. The supervisor evaluates the compiled policy — `F2.WS.10` row (`:1641`) reserves only *kernel-side* evaluation for F3, and a compiled `deny` cannot be answered away while a timeout-deny depends on nobody answering. **The policy is the daemon's, not the session's**: one the supervised party could choose is not enforcement, and the lowered trie is not the policy — it drops the globs, including the escalate rule the gate tests |
 
-**Nothing is open for the owner.** The question point 3 first raised was answered by plan `:1638`,
+**Nothing is open for the owner.** The question point 3 first raised was answered by `F2.WS.10` row (`:1641`),
 `docs/05` §5.3 and the correction of `docs/06` point 3's one wrong sentence — and the security
 argument points the same way: a compiled `deny` cannot be answered away, while an escalation that
 denies on timeout depends on nobody answering. F2's scope row stands as written.
@@ -440,7 +440,7 @@ properties the first draft of this point would have lost.
    existe el archivo` without it, which is where the 12 denies in the failing runs come from:
    `cat`'s error path loading locale files that are not there. But it is **not undiscovered**.
    `crates/aisme-linux/src/seccomp.rs:934` already states it as the conservative choice, says it is
-   visible in the record, and assigns the widening to `F3.EN.12` — which exists (plan `:1767`).
+   visible in the record, and assigns the widening to `F3.EN.12` — which exists (`F3.EN.12` row (`:1785`)).
    Nothing to fix here. The lesson is the ordinary one: read the comment before filing the bug.
 2. **The shipped policy's write-scope rule was inert, and the daemon said so with exit 0.** Both
    real, both fixed below.
@@ -533,7 +533,7 @@ writable policy-map descriptor precisely because it would leave `CapabilityBound
 decorative — *"the capability gone and the authority kept"*. `CAP_SYS_PTRACE` is broader than what
 was refused there, not narrower: it reads any process's memory on the machine.
 `deploy/systemd/aisme-agentd.service` states the position plainly — *"the unprivileged half
-(`F1.RT.07`). agentd runs the hot loop with no capabilities at all"* — while plan `:321` says the
+(`F1.RT.07`). agentd runs the hot loop with no capabilities at all"* — while plan §2.6 says the
 engine *"runs as root under systemd"*. Those two were written for different jobs and F2 is the
 phase in which they collide, because `F2.WS.05` gave the unprivileged daemon a job that needs
 privilege.
@@ -654,7 +654,7 @@ truncated. **`F0.ASSET.02`'s reference-trace recording — the next step — nee
 ### Three claims of `docs/05` point 10 that fell, and the plan decided each
 
 1. **"The correlation joined the three actions to the declared tool call, scored against the
-   hidden token, with precision and recall 1.0."** That measurement is **F5's**: plan `:1866`
+   hidden token, with precision and recall 1.0."** That measurement is **F5's**: plan §F5.4
    gives it to `cargo xtask test-correlation --harness ground-truth`, and `:1285` lists "measured
    correlation precision" among F5's outputs. `F2.WS.03` exists so the scoring is *possible* from
    day one, which is what its own row says — not so that F2 performs it. `aisme-correlate` has no

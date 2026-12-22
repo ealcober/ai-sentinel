@@ -1058,7 +1058,7 @@ Safe and clear with three rules:
   *(Corrected during implementation, and the correction is the interesting one: this point's first
   draft had the command print "no decision is taken in kernel". `budgets.toml` says the opposite in
   its own comment — "T0 exists at both enforcement tiers but through different primitives … L3 is
-  BPF-LSM; **L2 is Landlock (files)** + cgroup connect hooks" — and plan `:1768` agrees, with
+  BPF-LSM; **L2 is Landlock (files)** + cgroup connect hooks" — and plan §F3.4 agrees, with
   `--tier l2` labelled "Landlock + cgroup deny". A Landlock deny **is** an in-kernel decision, so
   the original sentence would have hidden a figure the project already has a budget for behind a
   disclaimer. Measured at **2.42 µs p99** against that budget's target of 12.)*

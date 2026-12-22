@@ -40,7 +40,7 @@ stated beside it"* — and the code implements it. **The two documents disagree.
 - **Falsified by:** a tie-breaking rule that scores at least as well as marking on a trace whose
   true tokens are known — `aisme-agentsim --emit-trace` produces one.
 
-**BLOQUEO:** the owner's yes or no. **Yes** → one surgical edit to STATE. **No** → plan `:1373`,
+**BLOQUEO:** the owner's yes or no. **Yes** → one surgical edit to STATE. **No** → `F0.ASSET.02` row (`:1373`),
 `record.rs` and `docs/16` point 1 all change, and this plan is re-derived.
 
 ## Point 2 — What the recording loads is more than ADR-10 authorised
@@ -138,7 +138,7 @@ without a word.
 
 **Reopened by its own falsifier:** the first attempt carried 145 inferred denials (`docs/21`). **Decided again 2026-12-22 by the owner:** `--scope /` (ADR-11).
 
-**Decided 2026-12-22 by the owner, first:** option (a), scopes for the agent's own state. Done: plan `:1373`
+**Decided 2026-12-22 by the owner, first:** option (a), scopes for the agent's own state. Done: `F0.ASSET.02` row (`:1373`)
 now says no policy and no trap are loaded and the write scope covers the agent's own state, which is
 the README's measured `--scope` set. **Not verified, and it goes to point 9's preconditions:** a
 working session *in this repository* also runs `cargo`, which takes a lock under `~/.cargo` even
@@ -163,7 +163,7 @@ carry.
     enforcement.
 - **Falsified by:** a recording made under (a) carrying zero inferred denials.
 
-**BLOQUEO:** the owner's choice. **Recommended: (a)**, with plan `:1373` corrected to *"no policy and
+**BLOQUEO:** the owner's choice. **Recommended: (a)**, with `F0.ASSET.02` row (`:1373`) corrected to *"no policy and
 no trap loaded; the write scope covers the agent's own state"*. A flag whose only job is to turn
 enforcement off is the kind of switch this product should not ship for a one-off.
 
@@ -171,10 +171,10 @@ enforcement off is the kind of switch this product should not ship for a one-off
 
 **Estado:** IMPLEMENTADO
 
-**Decided 2026-12-22 by the owner:** the proposal. The real recording is the correlation gate's input; the CPU gate replays `--emit-trace`. Done: plan `:1373` and §2.22 (c) say so.
+**Decided 2026-12-22 by the owner:** the proposal. The real recording is the correlation gate's input; the CPU gate replays `--emit-trace`. Done: `F0.ASSET.02` row (`:1373`) and §2.22 (c) say so.
 
 **What.** Plan `:1373` says *"the CPU gate and the correlation gate get one fixed, hashed input"*, and
-§2.22 (plan `:941`) says the CPU gate replays *"a recorded Claude Code trace: 200 tool calls/hour,
+§2.22 (plan §2.22) says the CPU gate replays *"a recorded Claude Code trace: 200 tool calls/hour,
 4,000 file reads, 600 writes, 40 subprocess executions, 120 HTTPS requests"*. Two measured facts
 contradict that:
 

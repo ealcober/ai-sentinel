@@ -66,6 +66,14 @@ pub struct Recorded {
     /// parallelism, many unexplained means a hook that was not firing. A
     /// recording that collapsed them would hide the second.
     pub ambiguous: u32,
+    /// Actions of a **declaring process itself** — a hook's own opens — counted
+    /// inside `unattributed` (`docs/22` point 23).
+    ///
+    /// The format puts them there: a hook is the harness's machinery, not the
+    /// tool call it reports (`docs/20`, which counts "every `aisme declare`
+    /// process's own loader opens" as unattributed). Counted apart so a reader
+    /// can tell the harness's share from a hook that was not firing.
+    pub harness: u32,
 }
 
 /// The action this event kind becomes, or `None` when the format has none.
@@ -221,6 +229,9 @@ pub fn from_events(events: &[RawEvent]) -> Recorded {
     let mut declarations: Vec<Declaration> = Vec::new();
     let mut opened: Vec<(u64, u64)> = Vec::new();
     let mut closed: Vec<(u64, u64)> = Vec::new();
+    // Every process that declared, start **or** end: its own actions are the
+    // harness's, whatever the rules below would match (`docs/22` point 23).
+    let mut declarers: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
     for event in events {
         if event.kind.decode() != Ok(EventKind::ToolCall) {
             continue;
@@ -228,6 +239,7 @@ pub fn from_events(events: &[RawEvent]) -> Recorded {
         let Some(Payload::Semantic(semantic)) = event.payload() else {
             continue;
         };
+        declarers.insert(event.tgid);
         if event.outcome.decode() == Ok(Outcome::Completed) {
             closed.push((event.ts_ns, semantic.toolcall_id));
             continue;
@@ -252,6 +264,7 @@ pub fn from_events(events: &[RawEvent]) -> Recorded {
     let mut skipped: BTreeMap<String, u32> = BTreeMap::new();
     let mut unattributed = 0;
     let mut ambiguous = 0;
+    let mut harness = 0;
 
     for event in events {
         let Ok(kind) = event.kind.decode() else {
@@ -280,6 +293,13 @@ pub fn from_events(events: &[RawEvent]) -> Recorded {
                 found.map_or(0, |d| d.token),
                 found.map_or(String::new(), |d| d.name.clone()),
             )
+        } else if declarers.contains(&event.tgid) {
+            // A hook's own action: unattributed by the format's rule, and its
+            // descendants still walk the ancestry below, because a process
+            // that declares and then forks is what that rule is for.
+            unattributed += 1;
+            harness += 1;
+            (0, String::new())
         } else {
             let token = match attribute(event, &parents, &declarations, &in_flight) {
                 Attribution::Token(token) => token,
@@ -316,6 +336,7 @@ pub fn from_events(events: &[RawEvent]) -> Recorded {
         skipped,
         unattributed,
         ambiguous,
+        harness,
     }
 }
 
@@ -664,6 +685,33 @@ mod tests {
     /// a process whose parent an earlier event carried must not break the
     /// chain: read as a value, it cut `cat`'s link to the shell and left both of
     /// its opens unexplained.
+    /// **A hook's own actions are the harness's** (`docs/22` point 23): the
+    /// start hook's and the end hook's opens are unattributed and counted as
+    /// such, while a child of the declaring process is still the call's.
+    #[test]
+    fn a_hooks_own_action_is_never_attributed() {
+        let events = vec![
+            declaration(101, 100, 10_000, 7),
+            open(101, 100, 15_000, "/proc/self/maps"),
+            open(105, 101, 16_000, "/child"),
+            open(103, 100, 25_000, "/proc/self/maps"),
+            ended(103, 100, 30_000, 7),
+        ];
+        let recorded = from_events(&events);
+        let tokens: Vec<u64> = recorded
+            .trace
+            .entries
+            .iter()
+            .skip(1)
+            .map(|e| e.correlation_token)
+            .collect();
+        assert_eq!(tokens[0], 0, "the start hook's own open");
+        assert_ne!(tokens[1], 0, "the declaring process's child is the call's");
+        assert_eq!(tokens[2], 0, "the end hook's own open");
+        assert_eq!(recorded.harness, 2);
+        assert_eq!(recorded.unattributed, 2);
+    }
+
     #[test]
     fn an_unknown_parent_does_not_erase_a_known_one() {
         let events = vec![

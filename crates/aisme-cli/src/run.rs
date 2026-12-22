@@ -211,26 +211,6 @@ fn socket_is_explicit() -> bool {
     std::env::var_os("AISME_AGENTD_SOCKET").is_some()
 }
 
-/// Register the session with `agentd`, and keep the connection.
-///
-/// **Every session registers, filtered or not**, and no descriptor travels on
-/// the message. An unregistered session is one whose cgroup nothing will ever
-/// release, and the seccomp listener now stays here: the process that answers a
-/// held open must be able to read its path argument, and Yama grants that to an
-/// **ancestor** — which is this process and never the daemon.
-///
-/// The connection is kept for the life of the session, because `decideOpen`
-/// travels on it once per held open.
-///
-/// # Errors
-///
-/// For a session that asked to be trapped, and for one whose operator named the
-/// daemon's socket in `AISME_AGENTD_SOCKET`: naming it says a daemon is meant to
-/// watch this session, and a session that runs unwatched after being told to be
-/// watched is a coverage gap nobody sees — a full-screen agent erases the one
-/// warning line at once (`docs/22` point 5). Any other session is warned and
-/// runs: refusing it would invent a new reason for `aisme run` to fail that it
-/// never had, and the cost of no daemon there is a directory left behind.
 /// One JSON string body, escaped.
 ///
 /// A path is not a safe thing to interpolate: `--scope` is the operator's own
@@ -256,6 +236,26 @@ fn json_string(raw: &str) -> String {
     out
 }
 
+/// Register the session with `agentd`, and keep the connection.
+///
+/// **Every session registers, filtered or not**, and no descriptor travels on
+/// the message. An unregistered session is one whose cgroup nothing will ever
+/// release, and the seccomp listener now stays here: the process that answers a
+/// held open must be able to read its path argument, and Yama grants that to an
+/// **ancestor** — which is this process and never the daemon.
+///
+/// The connection is kept for the life of the session, because `decideOpen`
+/// travels on it once per held open.
+///
+/// # Errors
+///
+/// For a session that asked to be trapped, and for one whose operator named the
+/// daemon's socket in `AISME_AGENTD_SOCKET`: naming it says a daemon is meant to
+/// watch this session, and a session that runs unwatched after being told to be
+/// watched is a coverage gap nobody sees — a full-screen agent erases the one
+/// warning line at once (`docs/22` point 5). Any other session is warned and
+/// runs: refusing it would invent a new reason for `aisme run` to fail that it
+/// never had, and the cost of no daemon there is a directory left behind.
 fn register(
     invocation: &Invocation,
     session_id: u64,

@@ -99,6 +99,27 @@ fn sigint_is_the_same_clean_stop() {
     assert!(rest.contains("run: stopped by signal after"), "{rest}");
 }
 
+/// `--serve-ipc` without `--run` is refused, and binds nothing (`docs/22`
+/// point 24): a control plane with no engine would accept declarations it
+/// cannot record.
+#[test]
+fn serve_ipc_without_run_is_refused() {
+    let dir = std::env::temp_dir().join(format!("aisme-serve-alone-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = dir.join("a.sock");
+    let out = Command::new(env!("CARGO_BIN_EXE_aisme-agentd"))
+        .arg("--serve-ipc")
+        .arg(&socket)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("--serve-ipc needs --run"), "{stderr}");
+    assert!(!socket.exists(), "nothing was bound");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A clean exit removes the socket this daemon bound, and only that one
 /// (`docs/22` point 7).
 ///

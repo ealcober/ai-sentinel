@@ -87,7 +87,7 @@ still waits ten seconds. It also adds a socket to Annex I, a path to the install
 
 *Is it coherent with the specs?* **This is where a claim I made to you falls.** `F1.RT.02` caps
 **Tokio** at two worker threads — *"Tokio runtime explicitly capped at 2 worker threads, `LocalSet`
-for the hot loop"* (plan `:1574`) — and the IPC server does not run on Tokio at all: `main.rs:254`
+for the hot loop"* (`F1.RT.02` row (`:1577`)) — and the IPC server does not run on Tokio at all: `main.rs:254`
 starts it with `std::thread::spawn`. The daemon **already** spawns a thread per session at
 `main.rs:269`, for `release_when_empty`. So route A neither violates `F1.RT.02` nor introduces a
 pattern this daemon does not already use. I told you otherwise last message; that was wrong, and it
@@ -177,7 +177,7 @@ test what a request does, and the defect was in what the *server* does between r
 Verified against `ipc.rs:1120` (the serial loop), `ipc.rs:1131` (the per-connection counter),
 `ipc.rs:461` and `adjudicate.rs:44` (a handler that blocks for ten seconds), `main.rs:254` and
 `main.rs:269` (the server is already off-runtime and the daemon already threads per session), and
-plan `:1574` (`F1.RT.02`). **One claim fell, and it was mine to you**: that this touches the
+`F1.RT.02` row (`:1577`) (`F1.RT.02`). **One claim fell, and it was mine to you**: that this touches the
 two-worker cap. It does not, and route A is therefore the smallest route that actually fixes the
 defect rather than narrowing it. Open, and yours: whether to bound concurrent connections, and at
 what number.
@@ -436,7 +436,7 @@ claim fell. Open, and explicitly deferred: the route, and the measurement that s
    with the hook installed in `~/.claude/settings.json`.
 4. **Point 3's paragraph** — you dictate the shape, I write it. Ten minutes, and it changes what F2
    claims.
-5. **GATE F2 and the phase close** — last by construction, because plan `:1360` puts the recording
+5. **GATE F2 and the phase close** — last by construction, because `F0.ASSET.02` row (`:1373`) puts the recording
    before it.
 
 Point 4 is not on this list on purpose.

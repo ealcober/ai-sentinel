@@ -216,9 +216,10 @@ pub fn requested_sensor() -> std::io::Result<(Box<dyn Sensor>, std::sync::Arc<Se
         .sessions()
         .ok_or_else(|| std::io::Error::other("--sensor: started, but has no session map"))?;
     let parents = bpf.parent_counts();
+    let drops = bpf.drops();
     Ok((
         Box::new(bpf),
-        std::sync::Arc::new(SessionSensor(watch, parents)),
+        std::sync::Arc::new(SessionSensor(watch, parents, drops)),
     ))
 }
 
@@ -247,6 +248,10 @@ pub struct SessionSensor(
     /// run (`docs/22` point 2).
     #[cfg(target_os = "linux")]
     Option<std::sync::Arc<aisme_linux::ParentCounts>>,
+    /// How many events the program could not deliver, read at the end of a run
+    /// (`docs/22` point 25).
+    #[cfg(target_os = "linux")]
+    Option<aisme_linux::DropsWatch>,
 );
 
 impl SessionSensor {
@@ -256,17 +261,25 @@ impl SessionSensor {
         std::fs::metadata(cgroup).map(|m| m.ino())
     }
 
-    /// The parent-fill line for the run summary (`docs/22` point 2): how many
-    /// sensed events were given their parent, and how many could not be because
-    /// the process had exited before the drain asked. `None` with no sensor.
+    /// The sensor's lines for the run summary: where each sensed event's parent
+    /// came from (`docs/22` points 2 and 17), and how many events the kernel
+    /// dropped before any reached the drain (point 25). `None` with no sensor.
     #[must_use]
     pub fn parents_report(&self) -> Option<String> {
         #[cfg(target_os = "linux")]
         let report = self.1.as_ref().map(|counts| {
             let (kernel, filled, unknown) = counts.snapshot();
+            // The kernel's drop count beside it: a full ring loses events
+            // before any of them is counted here (`docs/22` point 25). Unknown
+            // is said as unknown, never as zero.
+            let drops = match self.2.as_ref().and_then(aisme_linux::DropsWatch::total) {
+                Some(n) => format!("sensor: {n} event(s) dropped in the kernel (ring or map full)"),
+                None => "sensor: the kernel's drop count could not be read".to_owned(),
+            };
             format!(
                 "sensor: {kernel} event(s) carried their parent from the kernel, {filled} given \
-                 theirs from /proc, {unknown} without one (the process had exited before the drain)"
+                 theirs from /proc, {unknown} without one (the process had exited before the drain)\n\
+                 {drops}"
             )
         });
         #[cfg(not(target_os = "linux"))]

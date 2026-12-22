@@ -691,7 +691,7 @@ result is `SKIP` carries its reason on the same line.
 Consistent with every point before it: point 1 lands the base the gate measures, point 2 makes the
 shipped policy the one the gate compiles, point 3A adds a line the gate can run on the host, point 5
 changes an errno the gate's assertions do not read, and point 6 adds a line. **One claim of the
-skeleton fell**: the phase cannot close on this point alone, because plan `:1360` places
+skeleton fell**: the phase cannot close on this point alone, because `F0.ASSET.02` row (`:1373`) places
 `F0.ASSET.02`'s recording *before* the gate and that recording is the owner's — so point 8 produces a
 gate output and a closed F2 only if point 7 has been answered. Open: D-6, and point 7's first
 question.

@@ -139,8 +139,9 @@ pub struct Declarations {
     /// Where an accepted declaration goes: the hot loop, through the same
     /// `Sensor` interface the kernel's events arrive on. `None` when no loop
     /// is running — the answer is still `accepted`, because the bound and the
-    /// validation are what the caller asked about, and a daemon serving the
-    /// control plane without a loop is a real state (`--serve-ipc` alone).
+    /// validation are what the caller asked about. Only the read-only `serve`
+    /// surface, which its tests drive, runs without a loop; the daemon serves
+    /// the control plane with `--run` only (`docs/22` point 24).
     out: Option<crate::declare::Declared>,
 }
 
@@ -1131,17 +1132,25 @@ impl Requests {
 pub type GenerationCell =
     std::sync::Arc<std::sync::Mutex<Option<aisme_core::policy::PolicyGeneration>>>;
 
-/// A cell that has been told nothing.
+/// A cell that has been told nothing. The daemon takes its cell from the WAL
+/// sink; this one is for tests that serve without a sink.
+#[cfg(test)]
 #[must_use]
 pub fn generation_cell() -> GenerationCell {
     std::sync::Arc::new(std::sync::Mutex::new(None))
 }
 
-/// Listen on `path`, serving every connection concurrently.
+/// Listen on `path`, serving every connection concurrently, with no engine
+/// behind it.
+///
+/// **Test-only.** The daemon serves the control plane with `--run` and its
+/// engine (`serve_feeding_sharing`); a loopless control plane would accept
+/// declarations it has nowhere to record (`docs/22` point 24).
 ///
 /// # Errors
 ///
 /// Binding or accepting.
+#[cfg(test)]
 pub fn serve(path: &Path, owner_uid: u32, until: impl FnMut() -> bool) -> std::io::Result<()> {
     // Nothing answers notifications on this path: `serve` is the read-only
     // surface, and a session registered here would hand over a listener with no

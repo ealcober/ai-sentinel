@@ -104,6 +104,7 @@ Full list in `docs/ai/invariants.md`. The ones that fail the gate:
 - Product names, exactly: `AISME` (system / workstation engine), `AI Sentinel` (Android + iOS app), `AI Sentinel SDK` (embeddable library). Never "AISME Sentinel".
 - Task IDs are stable and append-only. A dead task becomes `DEPRECATED`; it is never deleted or renumbered.
 - Markers: `[MVP]` required · `[POST]` deferred, do not implement · `[CUT]` rejected, forbidden · `[RISK]` external blocker.
+- **Plan rows are cited as `` `TASK` row (`:N`) ``**, which `cargo xtask verify-docs` checks, and never as a bare plan line number, which it refuses (`tools/plan-citations/` converts one).
 - **Script tools live in `tools/<name>/`**, one folder per tool with its own `README.md` (what it does, how to run it, its exit codes) and comments that say why. A script used for this project never lives only in a scratch directory. **The repository is public**: no machine-specific path and no personal data in a tool — derive the root with `git rev-parse`.
 
 ## Working style

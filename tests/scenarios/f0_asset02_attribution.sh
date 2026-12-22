@@ -25,9 +25,10 @@
 # the session registers; `aisme-agentsim --to-trace` recovers one tool call and
 # a few dozen opens; the tool's opens fall inside the declared call and are
 # attributed; the kernel supplies every in-session parent (task_newtask,
-# docs/22 point 17) and /proc only the supervisor's, so none is left without. PASS needs
-# every open between the two declarations, less the end hook's own, attributed:
-# fewer means point 1 or 2 does not hold in a guest.
+# docs/22 point 17) and /proc only the supervisor's, so none is left without.
+# PASS needs every open between the two declarations, less the end hook's own,
+# attributed, and nothing more (docs/22 point 23): fewer means point 1 or 2 does
+# not hold in a guest, more means a hook's own action was misattributed.
 
 B=${AISME_ROOT:-/usr/lib/aisme}
 W=/var/lib/aisme-attribution
@@ -116,6 +117,9 @@ head -150 "$W/wal.txt" | sed 's/^/    /'
 # The daemon's pid is $D; a resolution there names the daemon's files, not the
 # opener's. Must print 0.
 echo "  resolver: $(grep -c "path=/proc/$D/" "$W/wal.txt") path(s) under the daemon's own /proc"
+# docs/22 point 21: an open whose path the enter program could not read is
+# emitted by the exit program with its path, so none is recorded empty.
+echo "  paths: $(grep -cE 'kind=FileOpen path=( |$)' "$W/wal.txt") empty"
 # **What the tool did**, from the WAL rather than from the recorder: every open
 # between the start declaration and the end one, less the end hook's own. On
 # 2026-12-22 the guest printed PASS with `attributed: 1` while these were 34 and
@@ -144,7 +148,10 @@ if [ "$CALLS" -lt 1 ]; then
   kill -TERM $C; wait $C
   CONTROL=$("$B/aisme-forensicd" --tail "$W/wal-control" --once 2>&1 | grep -c 'kind=ToolCall')
   echo "  control: without --sensor, $CONTROL ToolCall event(s) reached the WAL"
-elif [ "$EXPECTED" -ge 1 ] && [ "$ATTRIBUTED" -ge "$EXPECTED" ]; then
+# Equality, not "at least": the recorder leaves a hook's own actions
+# unattributed (docs/22 point 23), so any attributed action beyond the tool's own
+# is a misattribution.
+elif [ "$EXPECTED" -ge 1 ] && [ "$ATTRIBUTED" -eq "$EXPECTED" ]; then
   echo "  attribution: PASS"
 else
   echo "  attribution: FAIL - declarations and sensed actions did not meet; the WAL is above"

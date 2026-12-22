@@ -82,7 +82,7 @@ The WALs of attempts 2 and 3 stay on the owner's machine and are never committed
 
 ## Consequences
 
-**Good.** The fixture records an agent working as it does without AISME, as plan `:1373` specifies,
+**Good.** The fixture records an agent working as it does without AISME, as `F0.ASSET.02` row (`:1373`) specifies,
 and no code changes to get it.
 
 **Costs.** `I-12`'s exception is used twice instead of once, and the record says so. The re-recorded

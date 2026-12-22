@@ -386,7 +386,7 @@ at the owner's choice — nothing else.
   the two questions and the work that proceeds regardless.
 
 **Closing.** Verified against `crates/aisme-agentsim/src/trace.rs`'s `Entry` and `Summary`, plan
-§2.22's normative workload, plan `:3904`'s sentence about the token never travelling on the socket,
+§2.22's normative workload, plan §I.1's sentence about the token never travelling on the socket,
 `tests/fixtures/reference-trace/manifest.toml` as it stands, and M4. **The recommendation fell.**
 Deriving the trace from the agent's own record cannot work: the record carries intents and no
 actions, and four of the format's five action kinds are things only a kernel sees. It fell a second

@@ -36,6 +36,10 @@ and the settings backup. **The WAL is never committed.** It carries real paths. 
 
 - `WAL: N lines` must equal the daemon's `N event(s) drained`.
 - `FileOpen` must be non-zero. Zero means the session was not observed.
+- `sensor: N event(s) dropped in the kernel` must be `0`. Events the ring or a map could not hold
+  never reach the WAL, so this line is the only place they are counted. `stop` says so when it is
+  not 0, and `seal` refuses to seal a recording with a non-zero count, or with no count at all
+  after a sensor ran. With `SENSOR=0` there is nothing to drop, and `seal` says that instead.
 - `inferred denials` counts every `EACCES`/`EPERM` the sensor saw on an open, including reads
   refused by ordinary file permissions (for instance `ps` reading other users'
   `/proc/<pid>/environ`). Under `--scope /` the scope refuses nothing, so none of these are

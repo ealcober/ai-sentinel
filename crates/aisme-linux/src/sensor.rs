@@ -17,7 +17,7 @@ use aisme_core::capability::CapabilitySet;
 use aisme_core::error::{Error, ErrorKind, Result};
 use aisme_core::sensor::{EventBatch, Sensor, SensorConfig, SensorHealth};
 use aisme_ebpf_common::{RawEvent, RAW_EVENT_SIZE};
-use aya::maps::{HashMap as BpfHashMap, MapData, RingBuf};
+use aya::maps::{HashMap as BpfHashMap, MapData, PerCpuArray, RingBuf};
 use aya::programs::TracePoint;
 use aya::{Ebpf, EbpfLoader};
 
@@ -27,7 +27,9 @@ use aya::{Ebpf, EbpfLoader};
 ///
 /// The exit program is `F2.WS.11` half B: it records the opens that failed with
 /// `EACCES` or `EPERM`, which is how a denial nobody was notified about is
-/// recorded and not only enforced (`docs/19` point 3).
+/// recorded and not only enforced (`docs/19` point 3). It also emits the opens
+/// whose path the enter program could not read, once the kernel has (`docs/22`
+/// point 21).
 ///
 /// `task_newtask` records each session process's parent in the kernel when it
 /// is created, so an event carries its parent however late it is drained
@@ -44,6 +46,8 @@ const PROGRAMS: [(&str, (&str, &str)); 3] = [
 const EVENTS_MAP: &str = "AISME_EVENTS";
 /// Sessions to observe: session cgroup id → `session_id`.
 const SESSIONS_MAP: &str = "AISME_SESSIONS";
+/// Events the program could not deliver, per CPU (`docs/22` point 25).
+const DROPS_MAP: &str = "AISME_DROPS";
 
 /// The object, embedded when `cargo xtask build-ebpf` has produced one.
 ///
@@ -112,6 +116,8 @@ struct Loaded {
     sessions: SessionWatch,
     /// Each drained event's parent, filled from `/proc` (`docs/22` point 2).
     parents: ParentCache,
+    /// The program's drop count, read when the daemon stops (`docs/22` point 25).
+    drops: DropsWatch,
 }
 
 impl BpfSensor {
@@ -150,6 +156,39 @@ impl BpfSensor {
     pub fn parent_counts(&self) -> Option<std::sync::Arc<ParentCounts>> {
         self.loaded.as_ref().map(|l| l.parents.counts.clone())
     }
+
+    /// The program's drop count, once the sensor has started — a handle for
+    /// the same reason `parent_counts` is one.
+    #[must_use]
+    pub fn drops(&self) -> Option<DropsWatch> {
+        self.loaded.as_ref().map(|l| l.drops.clone())
+    }
+}
+
+/// Read access to `AISME_DROPS`: every event the program could not deliver,
+/// because the ring or a map was full (`docs/22` point 25).
+///
+/// **Read once, when the daemon stops**, never on the hot loop. A ring that
+/// filled during a burst loses events in the kernel, and without this count the
+/// run summary would report what was drained as if it were everything.
+#[derive(Clone)]
+pub struct DropsWatch(std::sync::Arc<std::sync::Mutex<PerCpuArray<MapData, u64>>>);
+
+impl DropsWatch {
+    /// The drops summed over every CPU, or `None` when the map could not be
+    /// read — which is not zero, and is reported as unknown.
+    #[must_use]
+    pub fn total(&self) -> Option<u64> {
+        let map = self.0.lock().ok()?;
+        let per_cpu = map.get(&0, 0).ok()?;
+        Some(sum_per_cpu(&per_cpu))
+    }
+}
+
+/// The sum of one per-CPU counter, saturating: a counter that wrapped would
+/// otherwise read as fewer drops than happened.
+fn sum_per_cpu(values: &[u64]) -> u64 {
+    values.iter().fold(0u64, |sum, v| sum.saturating_add(*v))
 }
 
 /// Write access to `AISME_SESSIONS`: session cgroup id → session id.
@@ -473,12 +512,21 @@ impl Sensor for BpfSensor {
                     .map_err(|e| Error::new(ErrorKind::Invalid, format!("{SESSIONS_MAP}: {e}")))
             })?;
 
+        let drops = ebpf
+            .take_map(DROPS_MAP)
+            .ok_or_else(|| Error::new(ErrorKind::Invalid, format!("no map {DROPS_MAP}")))
+            .and_then(|m| {
+                PerCpuArray::try_from(m)
+                    .map_err(|e| Error::new(ErrorKind::Invalid, format!("{DROPS_MAP}: {e}")))
+            })?;
+
         self.detached = None;
         self.loaded = Some(Loaded {
             _ebpf: ebpf,
             ring,
             sessions: SessionWatch(std::sync::Arc::new(std::sync::Mutex::new(sessions))),
             parents: ParentCache::new(),
+            drops: DropsWatch(std::sync::Arc::new(std::sync::Mutex::new(drops))),
         });
         Ok(())
     }
@@ -718,6 +766,15 @@ mod tests {
             "the second answer comes from the cache"
         );
         assert_eq!(cache.counts.snapshot(), (0, 2, 1));
+    }
+
+    /// Per-CPU drops are summed, and a sum that would wrap saturates rather
+    /// than reading as fewer drops than happened (`docs/22` point 25).
+    #[test]
+    fn per_cpu_drops_are_summed() {
+        assert_eq!(sum_per_cpu(&[]), 0);
+        assert_eq!(sum_per_cpu(&[3, 0, 4]), 7);
+        assert_eq!(sum_per_cpu(&[u64::MAX, 1]), u64::MAX);
     }
 
     /// A parent the kernel supplied is kept, and counted as the kernel's: the

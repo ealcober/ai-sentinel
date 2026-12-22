@@ -247,7 +247,7 @@ Safe, clear and compliant, with three properties pinned:
   `{ prefix_len: u32, data: K }` (`lpm_trie.rs:24`). The first two fields are the key and the third
   is the value, which is why `TrieEntry::key_bytes` already exists and returns exactly
   `4 + 200` bytes. No new layout is invented in this point.
-- **The sensor's program does not read them.** Kernel-side evaluation is F3's (plan `:1638`), so
+- **The sensor's program does not read them.** Kernel-side evaluation is F3's (plan §“Why each seam matters”), so
   the tracepoint will not gain a lookup. Adding one would put a policy decision in a program whose
   verdict cannot deny anything, which is worse than useless: it would make the map look load-bearing
   when it is not.
@@ -301,7 +301,7 @@ lowerable.
 **Closing.** Verified against `aya-ebpf-0.2.1/src/maps/lpm_trie.rs:24` (the `Key<K>` layout this
 key must match) and `:38` (the legacy constructor and its `BPF_F_NO_PREALLOC`),
 `crates/aisme-linux/src/policy.rs`'s `TrieEntry` as implemented, `aya-obj-0.3.0/src/obj.rs:1073`
-(the legacy `maps` section this style lands in), and plan `:1638` (kernel-side evaluation is F3's).
+(the legacy `maps` section this style lands in), and plan §“Why each seam matters” (kernel-side evaluation is F3's).
 Nothing of point 1's conclusion fell. One simplification was considered and **refused with its
 reason**: a single trie with a doubled key space would let a reader see the next policy's entries
 under the current generation, which is the torn read the whole point exists to prevent. Open: the
@@ -342,8 +342,8 @@ paraphrased.
 *Can it be simplified?* Yes, in one place that matters: `agentd` will not open the maps at all in
 F2. It has no reason to — it does not publish (that is the loader), and it does not evaluate **from
 the maps**: kernel-side evaluation of the trie is `F3.PT.02`'s, and at F2's shape the kernel never
-reads it (plan `:1638`). The supervisor *does* evaluate the compiled policy, in user space, because
-plan `:1638` says enforcement at this shape **is** seccomp and `docs/05` §5.3 makes it a step of
+reads it (plan §“Why each seam matters”). The supervisor *does* evaluate the compiled policy, in user space, because
+plan §“Why each seam matters” says enforcement at this shape **is** seccomp and `docs/05` §5.3 makes it a step of
 the allow path — it simply does not get the policy from a map. An earlier wording of this sentence
 said "nor evaluates (that is F3)", which slid from *the maps* to *evaluation* and contradicted
 both; it is corrected here rather than elsewhere, because this is the sentence that was wrong —
@@ -449,7 +449,7 @@ harmless; for one that loosens, a decision could deny something the operator jus
 lookup late. Denying late is the safe direction, and `PL-04` asks for no torn read rather than no
 staleness — but the difference is real and is recorded here rather than discovered in F3.
 
-*Is it coherent with the specs?* Yes. `PL-04` (plan `:3310`) asks that readers "never lock, never
+*Is it coherent with the specs?* Yes. `PL-04` (plan §B.2) asks that readers "never lock, never
 see a torn policy". Neither lookup takes a lock, and neither can observe a half-written trie.
 
 *Can it be simplified?* Yes, and it removes the remaining ambiguity: the **generation and the
@@ -517,7 +517,7 @@ Safe, clear and compliant, with the sequence pinned because the order *is* the p
   a reader of the row should not have to derive it.
 - `docs/ai/memory/`: the seqlock shape for `meta`, so F3's reader is written against the same one.
 
-**Closing.** Verified against plan `:3310` (`PL-04`'s wording), `aisme_core::policy::PolicyGeneration`
+**Closing.** Verified against plan §B.2 (`PL-04`'s wording), `aisme_core::policy::PolicyGeneration`
 as implemented, and point 1's measurement, which is what makes this mechanism necessary rather than
 chosen. **One weakening is recorded rather than hidden**: two lookups admit a one-lookup staleness
 window that `ARRAY_OF_MAPS` did not, harmless when a policy tightens and a late deny when it

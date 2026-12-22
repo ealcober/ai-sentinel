@@ -86,7 +86,7 @@ is what buys the *only* attribution route that costs no privilege anywhere.
 
 The plan's `Enforcer` table already lists `SdkEnforcer` — a tool-call veto — beside the kernel
 enforcers, and argues for it in terms this investigation did not have to improve on: it *"can deny
-'send this file to this address' as an **intent** rather than as a packet"* (plan `:722`). But F9 is
+'send this file to this address' as an **intent** rather than as a packet"* (plan §2.20.3). But F9 is
 scoped to mobile, `aisme-sdkhost` is a five-line doc comment, and there is **no cooperative
 enforcement tier on the workstation**. On desktop, "cooperative" has so far meant *capture* — tier A
 of the F4 ladder, the JSONL tail — and never *enforcement*.

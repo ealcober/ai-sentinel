@@ -54,6 +54,20 @@ static AISME_SESSIONS: HashMap<u64, u64> = HashMap::with_max_entries(1024, 0);
 #[map]
 static AISME_INFLIGHT: HashMap<u64, u64> = HashMap::with_max_entries(4096, 0);
 
+/// Opens whose path the enter program could not read: `pid_tgid` → the
+/// open's `[flags, mode]` (`docs/22` point 21).
+///
+/// A freshly exec'd process's strings are often not resident yet, and a
+/// non-sleepable program cannot fault them in. Rather than an event with an
+/// empty path, the enter program defers that open here and the exit program
+/// emits it, with the path read after the kernel has copied it for the syscall
+/// itself and with the flags the recorder needs to tell a read from a write.
+/// Presence is the mark: one event per open, never two. The exit program
+/// deletes its entry; one whose exit never ran is overwritten by that thread's
+/// next deferral, so the map stays bounded.
+#[map]
+static AISME_DEFERRED: HashMap<u64, [u32; 2]> = HashMap::with_max_entries(1024, 0);
+
 /// Each session process's parent: child tgid → parent tgid, written by
 /// `task_newtask` when the child is created and read by both open programs
 /// (`docs/22` point 17, `ADR-12`).
@@ -253,14 +267,22 @@ fn observe_openat(ctx: &TracePointContext) -> Result<(), i32> {
         }
         Err(_) => {
             // The pointer did not resolve. The event is still real — a session
-            // called `openat` — so it is submitted with an empty path rather
-            // than dropped, and `path_len == 0` with FLAG_PATH_UNRESOLVED set
-            // says exactly that much and no more.
+            // called `openat` — and the exit program emits it, path and all,
+            // once the kernel has read the string for the syscall (`docs/22`
+            // point 21). Only when that deferral cannot be stashed is it
+            // submitted here with an empty path, `path_len == 0` with
+            // FLAG_PATH_UNRESOLVED saying exactly that much and no more.
             file.path_len = 0;
         }
     }
 
-    slot.submit(0);
+    let deferred =
+        read.is_err() && AISME_DEFERRED.insert(pid_tgid, [flags as u32, mode as u32], 0).is_ok();
+    if deferred {
+        slot.discard(0);
+    } else {
+        slot.submit(0);
+    }
     Ok(())
 }
 
@@ -323,14 +345,21 @@ fn session_of_current() -> Option<u64> {
 /// not say who denied: a file mode refuses an open the same way, and the record
 /// claims the fact and never the denier.
 ///
+/// It also emits the opens the enter program deferred because it could not
+/// read their path (`AISME_DEFERRED`, `docs/22` point 21): one event per open,
+/// with its outcome, whichever program writes it.
+///
 /// Always returns 0, like the enter program: it observes.
 #[tracepoint]
 pub fn sys_exit_openat(ctx: TracePointContext) -> u32 {
-    let _ = record_denial(&ctx);
+    let _ = complete_open(&ctx);
     0
 }
 
-fn record_denial(ctx: &TracePointContext) -> Result<(), i32> {
+/// The exit half of a session open: a denial the enter record could not show,
+/// or an open the enter program deferred because it could not read the path
+/// (`docs/22` point 21). Anything else was already recorded at enter.
+fn complete_open(ctx: &TracePointContext) -> Result<(), i32> {
     let pid_tgid = bpf_get_current_pid_tgid();
     // No stash: not a session open, or the stash was full. Either way there is
     // no path to report, and the cheapest exit is here.
@@ -339,11 +368,17 @@ fn record_denial(ctx: &TracePointContext) -> Result<(), i32> {
         return Ok(());
     };
     let _ = AISME_INFLIGHT.remove(&pid_tgid);
+    // SAFETY: as above.
+    let deferred = unsafe { AISME_DEFERRED.get(&pid_tgid) }.copied();
+    if deferred.is_some() {
+        let _ = AISME_DEFERRED.remove(&pid_tgid);
+    }
 
     // SAFETY: a fixed offset inside the record the kernel handed this program,
     // checked in the guest against the format file.
     let ret: i64 = unsafe { ctx.read_at(OPENAT_EXIT_RET_OFFSET) }?;
-    if ret != -EACCES && ret != -EPERM {
+    let denied = ret == -EACCES || ret == -EPERM;
+    if !denied && deferred.is_none() {
         return Ok(());
     }
     let Some(session_id) = session_of_current() else {
@@ -367,16 +402,29 @@ fn record_denial(ctx: &TracePointContext) -> Result<(), i32> {
     event.ppid = parent_of(event.tgid);
     event.uid = bpf_get_current_uid_gid() as u32;
     event.kind = EventKind::FileOpen.into();
-    event.outcome = Outcome::Denied.into();
     // The path is read **again** from the caller's memory, at exit, and can
     // have changed since the enter program saw it: it is the caller's string,
-    // exactly as unresolved as the enter record's (`I-28`).
-    event.flags = FLAG_PATH_UNRESOLVED | FLAG_INFERRED_FROM_EXIT;
+    // exactly as unresolved as the enter record's (`I-28`). A deferred open
+    // that succeeded, or failed for any other reason, is an observation like
+    // the enter record it replaces; only a refusal is inferred.
+    if denied {
+        event.outcome = Outcome::Denied.into();
+        event.flags = FLAG_PATH_UNRESOLVED | FLAG_INFERRED_FROM_EXIT;
+    } else {
+        event.outcome = Outcome::Observed.into();
+        event.flags = FLAG_PATH_UNRESOLVED;
+    }
 
     // SAFETY: as in `observe_openat` — `kind` says File, so `.file` is the
     // member that means something.
     let file = unsafe { &mut event.payload.file };
-    file.errno = (-ret) as u32;
+    if denied {
+        file.errno = (-ret) as u32;
+    }
+    if let Some([flags, mode]) = deferred {
+        file.flags = flags;
+        file.mode = mode;
+    }
     let read = {
         let dest = &mut file.path;
         // SAFETY: the pointer the enter program stashed for this same thread

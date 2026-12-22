@@ -199,6 +199,10 @@ fn to_trace(wal: &str, out: &str) -> ExitCode {
     // problems with the same symptom: many ambiguous is a session with heavy
     // parallelism, many unattributed is a hook that was not firing.
     println!("unattributed: {}", recorded.unattributed);
+    println!(
+        "harness: {} (the hooks' own actions, inside unattributed)",
+        recorded.harness
+    );
     println!("ambiguous: {}", recorded.ambiguous);
     println!(
         "skipped by kind: {}",

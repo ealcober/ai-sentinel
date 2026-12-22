@@ -714,6 +714,10 @@ fn cross_document_checks(r: &mut Report, plan: &str) {
             g::task_citations_resolve(),
         ),
         (
+            "no document cites the plan by a bare line number",
+            g::no_bare_plan_citations(),
+        ),
+        (
             "the phase addends sum to the stated critical path",
             g::phase_sums(plan),
         ),

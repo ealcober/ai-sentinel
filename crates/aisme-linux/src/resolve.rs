@@ -16,10 +16,14 @@
 //! `/proc/<pid>` is refused, whatever route reached it. The caller's string
 //! stays, with `FLAG_PATH_UNRESOLVED`, which is exactly true.
 //!
-//! ponytail: a symlink an agent creates that points at `/proc/self/fd/N` passes
-//! all three, because `open` follows the magic link to the daemon's own file.
-//! `openat2` with `RESOLVE_NO_MAGICLINKS` closes it on 5.6 and later
-//! (`docs/22` point 22). Mount namespaces and relative bases are `F5.CO.04`'s.
+//! Where the kernel has `openat2` (5.6 and later), the path is opened with
+//! `RESOLVE_NO_MAGICLINKS`, so no magic link (`/proc/<pid>/fd/N`, `exe`, `cwd`,
+//! `root`) is followed by any route — including a symlink a session created to
+//! point at one (`docs/22` point 22). It stays unresolved.
+//!
+//! ponytail: on 5.4 `openat2` is `ENOSYS` and the resolver falls back to
+//! `open(O_PATH)`, where such a crafted symlink still resolves to the daemon's
+//! own file. Mount namespaces and relative bases are `F5.CO.04`'s.
 //!
 //! **Every buffer is fixed and owned by the resolver**, so a resolution
 //! allocates nothing: `std::fs::canonicalize` would be shorter and returns a
@@ -76,6 +80,9 @@ pub struct RealpathResolver {
     /// the observed process's (`docs/22` point 19).
     own_proc: [u8; PROC_PID_MAX],
     own_proc_len: usize,
+    /// Whether this kernel has `openat2`, asked once at construction so the
+    /// hot path never asks twice (`docs/22` point 22).
+    openat2: bool,
 }
 
 /// `/proc/` plus a decimal pid.
@@ -133,6 +140,15 @@ impl RealpathResolver {
         }
         let mut own_proc = [0u8; PROC_PID_MAX];
         let own_proc_len = write_proc_pid(&mut own_proc, std::process::id());
+        // `/` always resolves, so only a kernel without the syscall fails here.
+        let openat2 = match open_no_magic_links(c"/") {
+            Ok(fd) => {
+                // SAFETY: `fd` was just returned to this process and is closed once.
+                unsafe { libc::close(fd) };
+                true
+            }
+            Err(errno) => errno != libc::ENOSYS,
+        };
         RealpathResolver {
             entries,
             clock: 0,
@@ -140,7 +156,14 @@ impl RealpathResolver {
             scratch: [0; PROC_FD_MAX],
             own_proc,
             own_proc_len,
+            openat2,
         }
+    }
+
+    /// Whether paths are opened with `openat2(RESOLVE_NO_MAGICLINKS)`.
+    #[must_use]
+    pub const fn uses_openat2(&self) -> bool {
+        self.openat2
     }
 
     /// What this resolver has done since it was built.
@@ -163,11 +186,18 @@ impl RealpathResolver {
         // opens the file *description* without reading it, so this observes
         // and never modifies the target — which is what `T4.5.06` asserts of
         // the whole product.
-        let fd = unsafe {
-            libc::open(
-                c_path.as_ptr().cast::<libc::c_char>(),
-                libc::O_PATH | libc::O_CLOEXEC,
-            )
+        let fd = if self.openat2 {
+            // SAFETY: as above; the bytes up to the NUL are the path.
+            let path = unsafe { std::ffi::CStr::from_ptr(c_path.as_ptr().cast()) };
+            open_no_magic_links(path).ok()?
+        } else {
+            // SAFETY: as above.
+            unsafe {
+                libc::open(
+                    c_path.as_ptr().cast::<libc::c_char>(),
+                    libc::O_PATH | libc::O_CLOEXEC,
+                )
+            }
         };
         if fd < 0 {
             return None;
@@ -219,6 +249,35 @@ impl RealpathResolver {
         self.counts.evictions += 1;
         victim
     }
+}
+
+/// `openat2(AT_FDCWD, path, O_PATH | O_CLOEXEC, RESOLVE_NO_MAGICLINKS)`: the
+/// descriptor, or the errno. `ELOOP` is a magic link on the way.
+fn open_no_magic_links(path: &std::ffi::CStr) -> Result<i32, i32> {
+    // `open_how` is `non_exhaustive` in `libc`, because the kernel extends it by
+    // size; every field is an integer, so all-zero is a valid value and the
+    // fields this call needs are set on it.
+    // SAFETY: an all-integer `repr(C)` struct, for which zero is valid.
+    let mut how: libc::open_how = unsafe { std::mem::zeroed() };
+    how.flags = (libc::O_PATH | libc::O_CLOEXEC) as u64;
+    how.resolve = libc::RESOLVE_NO_MAGICLINKS;
+    // SAFETY: `path` is NUL-terminated and `how` is a fully initialised
+    // `open_how` of the size passed; both outlive the call.
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            libc::AT_FDCWD,
+            path.as_ptr(),
+            &raw const how,
+            std::mem::size_of::<libc::open_how>(),
+        )
+    };
+    if fd < 0 {
+        return Err(std::io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(libc::EINVAL));
+    }
+    i32::try_from(fd).map_err(|_| libc::EBADF)
 }
 
 /// Write `/proc/<pid>` into `buf`, returning its length.
@@ -412,6 +471,27 @@ mod tests {
             Some(other.into_bytes()),
             "another process's entry resolves"
         );
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// **A symlink a session creates to a magic link stays unresolved**
+    /// (`docs/22` point 22): `openat2(RESOLVE_NO_MAGICLINKS)` refuses it by any
+    /// route, where `open(O_PATH)` would follow it to the daemon's own file.
+    #[test]
+    fn a_crafted_symlink_to_a_magic_link_is_left_unresolved() {
+        let mut r = RealpathResolver::with_capacity(4);
+        assert!(
+            r.uses_openat2(),
+            "this test needs openat2 (5.6+); the build host has it"
+        );
+        let d = tmpdir("magic");
+        let link = d.join("crafted");
+        std::os::unix::fs::symlink("/proc/self/fd/0", &link).expect("symlink");
+        let raw = bytes_of(&link);
+        let mut buf = [0u8; MAX_PATH];
+        buf[..raw.len()].copy_from_slice(&raw);
+        assert_eq!(r.resolve(&mut buf, raw.len()), None);
+        assert_eq!(r.counts().hits, 0, "nothing refused was cached");
         let _ = fs::remove_dir_all(&d);
     }
 

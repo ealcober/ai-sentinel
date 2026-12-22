@@ -644,9 +644,21 @@ pub(crate) fn task_citations_resolve() -> Result<(), String> {
     // cached static would buy nothing and cost a leak.
     let plan_body = read(PLAN_PATH);
     let plan: Vec<&str> = plan_body.lines().collect();
-    let mut bad = Vec::new();
-    for dir_entry in ["docs"] {
-        let Ok(entries) = std::fs::read_dir(dir_entry) else {
+    let dirs: Vec<&std::path::Path> = CITING_DIRS.iter().map(std::path::Path::new).collect();
+    fail(&stale_citations(&dirs, &plan))
+}
+
+/// Where the documents that cite the plan live (`docs/22` point 15): every
+/// directory a citation can be written in, so STATE, the ADRs and the design
+/// documents are checked like the amplification documents. `docs/research` is
+/// out: it is the field material the plan was written from, not about.
+const CITING_DIRS: [&str; 4] = ["docs", "docs/ai", "docs/adr", "docs/design"];
+
+/// Every `.md` in `dirs` (not recursive), with its body.
+fn citing_docs(dirs: &[&std::path::Path]) -> Vec<(std::path::PathBuf, String)> {
+    let mut docs = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
         };
         for e in entries.flatten() {
@@ -654,22 +666,77 @@ pub(crate) fn task_citations_resolve() -> Result<(), String> {
             if path.extension().is_none_or(|x| x != "md") {
                 continue;
             }
-            let Some(body) = read_opt(&path.to_string_lossy()) else {
-                continue;
-            };
-            for (id, n) in citations(&body) {
-                match plan.get(n.saturating_sub(1)) {
-                    Some(line) if line.contains(&id) => {}
-                    Some(_) | None => bad.push(format!(
-                        "{}: `{id}` is cited at plan line {n}, which does not name it",
-                        path.display()
-                    )),
-                }
+            if let Some(body) = read_opt(&path.to_string_lossy()) {
+                docs.push((path, body));
+            }
+        }
+    }
+    docs
+}
+
+/// Each anchored citation in `dirs` whose plan line does not name its task.
+fn stale_citations(dirs: &[&std::path::Path], plan: &[&str]) -> Vec<String> {
+    let mut bad = Vec::new();
+    for (path, body) in citing_docs(dirs) {
+        for (id, n) in citations(&body) {
+            match plan.get(n.saturating_sub(1)) {
+                Some(line) if line.contains(&id) => {}
+                Some(_) | None => bad.push(format!(
+                    "{}: `{id}` is cited at plan line {n}, which does not name it",
+                    path.display()
+                )),
             }
         }
     }
     bad.sort();
+    bad
+}
+
+/// No document cites the plan by a bare line number (`docs/22` point 15).
+///
+/// A bare citation — the word *plan* and a line after a colon — names nothing
+/// a check can hold it to, so it rots unseen as the plan grows: fifteen of them
+/// once pointed at the wrong row together. The anchored form,
+/// `` `TASK` row (`:N`) ``, is checked by [`task_citations_resolve`];
+/// `tools/plan-citations/` rewrites a bare one into it.
+pub(crate) fn no_bare_plan_citations() -> Result<(), String> {
+    let dirs: Vec<&std::path::Path> = CITING_DIRS.iter().map(std::path::Path::new).collect();
+    let mut bad = Vec::new();
+    for (path, body) in citing_docs(&dirs) {
+        if path.to_string_lossy() == PLAN_PATH {
+            continue;
+        }
+        for line in bare_citations(&body) {
+            bad.push(format!(
+                "{}:{line}: a bare plan line citation; cite `TASK` row (`:N`)",
+                path.display()
+            ));
+        }
+    }
+    bad.sort();
     fail(&bad)
+}
+
+/// The 1-based lines of `body` that hold a bare plan citation: `plan`, a
+/// space, an optional backtick, a colon and three or four digits.
+fn bare_citations(body: &str) -> Vec<usize> {
+    let mut found = Vec::new();
+    for (n, line) in body.lines().enumerate() {
+        let mut rest = line;
+        while let Some(at) = rest.find("plan ") {
+            let after = &rest[at + 5..];
+            let after = after.strip_prefix('`').unwrap_or(after);
+            if let Some(num) = after.strip_prefix(':') {
+                let digits = num.chars().take_while(char::is_ascii_digit).count();
+                if (3..=4).contains(&digits) {
+                    found.push(n + 1);
+                    break;
+                }
+            }
+            rest = &rest[at + 5..];
+        }
+    }
+    found
 }
 
 /// `` `F2.WS.03` row (`:1621`) `` and the same without the word `row`.
@@ -1314,6 +1381,34 @@ fn tracked_artefacts(listing: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A bare plan line citation is found, and the anchored form is not
+    /// (`docs/22` point 15).
+    #[test]
+    fn a_bare_plan_citation_is_refused() {
+        let bare = format!("as plan {}:1360{} says\nas plan :941 says\n", '`', '`');
+        assert_eq!(bare_citations(&bare), vec![1, 2]);
+        let anchored = "as the `F0.ASSET.02` row (`:1373`) says\nthe plan's own words\n";
+        assert!(bare_citations(anchored).is_empty());
+    }
+
+    /// A stale anchored citation in a subdirectory is reported: STATE, the ADRs
+    /// and the design documents are read, not only top-level `docs/`.
+    #[test]
+    fn citations_in_subdirectories_are_checked() {
+        let root = std::env::temp_dir().join(format!("aisme-cite-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let sub = root.join("ai");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("STATE.md"), "see the `F0.ASSET.02` row (`:2`)\n").unwrap();
+        let plan = ["| `F0.GATE.05` | gate |", "| `F0.GATE.07` | drift |"];
+        let bad = stale_citations(&[root.as_path(), sub.as_path()], &plan);
+        assert_eq!(bad.len(), 1, "{bad:?}");
+        assert!(bad[0].contains("STATE.md"), "{bad:?}");
+        let ok = ["| `F0.GATE.05` | gate |", "| `F0.ASSET.02` | the trace |"];
+        assert!(stale_citations(&[root.as_path(), sub.as_path()], &ok).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     const HEADER: &str = "> Last updated: **2026-09-07** · Phase: **F2**\n";
 

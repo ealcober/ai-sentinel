@@ -6,10 +6,17 @@
 //! opening a segment, appending to it, fsyncing it and rolling to the next one.
 //! `forensicd` reads what this writes, by offset, which is `F2.WS.07`.
 //!
-//! **Durability is per batch, not per event.** A tick's events are written and
-//! then fsynced once, so the cost is one fsync per tick rather than one per
-//! event, and the window a crash can lose is exactly one tick — which the
-//! engine's own report already names.
+//! **Durability is a policy, and the default keeps the disk off the hot loop**
+//! (`ADR-13`, `F1.RT.05`). Under [`FsyncPolicy::Group`] the loop writes each
+//! tick's batch to the page cache — microseconds — and a flusher thread syncs
+//! whatever was written since its last sync, back to back, so syncs coalesce
+//! under load and stop when idle. A crash loses at most what the flusher had
+//! not yet synced; a clean stop syncs everything before the file closes; a
+//! failed sync is returned by the next `append`, so the loop still stops on it.
+//! Under [`FsyncPolicy::Tick`] each non-empty batch is fsynced on the loop
+//! before the next tick: a crash loses at most one tick, and every tick waits
+//! for the disk — measured at 17 ms on a host and 296 ms on a guest's fresh
+//! disk, against a 1 ms budget (`docs/22` point 20).
 
 use std::fs::{File, OpenOptions};
 use std::io::Write as _;
@@ -20,6 +27,71 @@ use aisme_core::policy::PolicyGeneration;
 use aisme_core::sensor::{EventBatch, EventSink};
 use aisme_core::wal::{self, SEGMENT_BYTES};
 use aisme_ebpf_common::RAW_EVENT_SIZE;
+
+/// How the WAL reaches the disk (`ADR-13`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FsyncPolicy {
+    /// Fsync every non-empty batch on the loop: a one-tick crash window, and
+    /// a disk round trip in every tick.
+    Tick,
+    /// A flusher thread group-commits off the loop. The default.
+    Group,
+}
+
+/// What the loop and the flusher share.
+#[derive(Default)]
+struct FlushState {
+    /// The open segment. Replaced at each roll; shared, never cloned per sync.
+    file: Option<std::sync::Arc<File>>,
+    /// Written since the flusher's last sync.
+    dirty: bool,
+    /// The sink is closing.
+    stop: bool,
+    /// Syncs completed, for the tests.
+    synced: u64,
+    /// A failed sync, handed to the next `append`.
+    failed: Option<String>,
+}
+
+type Flush = std::sync::Arc<(std::sync::Mutex<FlushState>, std::sync::Condvar)>;
+
+/// Sync whatever was written since the last sync, until told to stop.
+///
+/// The lock is held only to read and clear the flags, never across the sync,
+/// so the loop's `append` never waits for the disk.
+fn flusher(flush: &Flush) {
+    let (lock, ready) = &**flush;
+    loop {
+        let file = {
+            let Ok(mut state) = lock.lock() else {
+                return;
+            };
+            while !state.dirty && !state.stop {
+                state = match ready.wait(state) {
+                    Ok(state) => state,
+                    Err(_) => return,
+                };
+            }
+            // A stop ends here; anything still pending is synced by `Drop`
+            // after the join, on the same file.
+            if state.stop {
+                return;
+            }
+            state.dirty = false;
+            state.file.clone()
+        };
+        let Some(file) = file else {
+            continue;
+        };
+        let result = file.sync_data();
+        if let Ok(mut state) = lock.lock() {
+            match result {
+                Ok(()) => state.synced += 1,
+                Err(e) => state.failed = Some(format!("wal fsync: {e}")),
+            }
+        }
+    }
+}
 
 /// Appends events to a segment file, rolling when it is full.
 pub struct WalSink {
@@ -41,12 +113,15 @@ pub struct WalSink {
     /// Reused across batches: a sink that allocated per tick would break the
     /// hot loop's invariant (`I-22`) from the far end.
     buf: Vec<u8>,
-    /// Batches written and fsynced.
+    /// Batches written: fsynced on the loop under `Tick`, handed to the
+    /// flusher under `Group`.
     pub batches: u64,
     /// Events written.
     pub events: u64,
     /// Segments rolled.
     pub rolls: u64,
+    /// The flusher, under `Group`; `None` under `Tick`.
+    flush: Option<(Flush, std::thread::JoinHandle<()>)>,
 }
 
 impl WalSink {
@@ -55,7 +130,11 @@ impl WalSink {
     /// # Errors
     ///
     /// `Failed` with the path when the directory or the file cannot be made.
-    pub fn create(dir: &Path, generation: Option<PolicyGeneration>) -> Result<WalSink> {
+    pub fn create(
+        dir: &Path,
+        generation: Option<PolicyGeneration>,
+        policy: FsyncPolicy,
+    ) -> Result<WalSink> {
         std::fs::create_dir_all(dir)
             .map_err(|e| Error::failed(format!("wal dir {}: {e}", dir.display())))?;
         let mut sink = WalSink {
@@ -72,9 +151,36 @@ impl WalSink {
             batches: 0,
             events: 0,
             rolls: 0,
+            flush: None,
         };
         sink.write_header()?;
+        if policy == FsyncPolicy::Group {
+            let flush: Flush = std::sync::Arc::default();
+            if let Ok(mut state) = flush.0.lock() {
+                state.file = Some(std::sync::Arc::new(sink.shared_file()?));
+            }
+            let theirs = std::sync::Arc::clone(&flush);
+            let handle = std::thread::Builder::new()
+                .name("aisme-wal-flush".to_owned())
+                .spawn(move || flusher(&theirs))
+                .map_err(|e| Error::failed(format!("wal flusher: {e}")))?;
+            sink.flush = Some((flush, handle));
+        }
         Ok(sink)
+    }
+
+    /// A second handle on the open segment, for the flusher.
+    fn shared_file(&self) -> Result<File> {
+        self.file
+            .try_clone()
+            .map_err(|e| Error::failed(format!("wal flusher handle: {e}")))
+    }
+
+    /// Syncs the flusher has completed, under `Group`.
+    #[cfg(test)]
+    fn synced(&self) -> Option<u64> {
+        let (flush, _) = self.flush.as_ref()?;
+        flush.0.lock().ok().map(|state| state.synced)
     }
 
     /// The path of segment `index` under `dir`.
@@ -123,7 +229,16 @@ impl WalSink {
         self.index += 1;
         self.rolls += 1;
         self.file = Self::open_file(&self.dir, self.index)?;
-        self.write_header()
+        self.write_header()?;
+        // The flusher follows the new segment. Rare — one roll per 64 MB — so
+        // the allocation is outside the steady state `I-22` measures.
+        if let Some((flush, _)) = &self.flush {
+            let file = std::sync::Arc::new(self.shared_file()?);
+            if let Ok(mut state) = flush.0.lock() {
+                state.file = Some(file);
+            }
+        }
+        Ok(())
     }
 
     /// The cell the control plane writes when the loader publishes.
@@ -157,11 +272,27 @@ impl EventSink for WalSink {
         self.file
             .write_all(&self.buf)
             .map_err(|e| Error::failed(format!("wal append: {e}")))?;
-        // Per batch, which is per tick. `F2.WS.07`'s reader resumes from an
-        // offset, and an offset it can trust is one that was fsynced.
-        self.file
-            .sync_all()
-            .map_err(|e| Error::failed(format!("wal fsync: {e}")))?;
+        match &self.flush {
+            // Off the loop: mark the segment dirty and wake the flusher. A
+            // sync that failed since the last append is returned here, so the
+            // loop stops on it exactly as it did when the sync was its own.
+            Some((flush, _)) => {
+                let (lock, ready) = &**flush;
+                let mut state = lock
+                    .lock()
+                    .map_err(|_| Error::failed("wal flusher: a holder panicked"))?;
+                if let Some(failed) = state.failed.take() {
+                    return Err(Error::failed(failed));
+                }
+                state.dirty = true;
+                ready.notify_one();
+            }
+            // Per batch, which is per tick: the one-tick crash window.
+            None => self
+                .file
+                .sync_all()
+                .map_err(|e| Error::failed(format!("wal fsync: {e}")))?,
+        }
         self.written += self.buf.len();
         self.batches += 1;
         self.events += events.len() as u64;
@@ -169,6 +300,21 @@ impl EventSink for WalSink {
             self.next_seq = last.seq.saturating_add(1);
         }
         Ok(())
+    }
+}
+
+impl Drop for WalSink {
+    /// Stop the flusher and sync once more, so a clean stop is as durable as a
+    /// per-tick sync whatever the policy.
+    fn drop(&mut self) {
+        if let Some((flush, handle)) = self.flush.take() {
+            if let Ok(mut state) = flush.0.lock() {
+                state.stop = true;
+            }
+            flush.1.notify_one();
+            let _ = handle.join();
+            let _ = self.file.sync_all();
+        }
     }
 }
 
@@ -202,7 +348,7 @@ mod tests {
     #[test]
     fn what_the_sink_writes_the_replayer_reads_back() {
         let dir = tmpdir("roundtrip");
-        let mut sink = WalSink::create(&dir, Some(PolicyGeneration(7))).unwrap();
+        let mut sink = WalSink::create(&dir, Some(PolicyGeneration(7)), FsyncPolicy::Tick).unwrap();
         sink.append(&batch_of(&[1, 2, 3])).unwrap();
         sink.append(&batch_of(&[4, 5])).unwrap();
 
@@ -242,12 +388,56 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// **Group commit keeps the loop off the disk and loses nothing on a clean
+    /// stop** (`docs/22` point 20, `ADR-13`). The flusher syncs what was
+    /// appended, follows the segment across a roll, and after the sink closes
+    /// both segments replay every event.
+    #[test]
+    fn a_group_commit_is_synced_before_the_sink_closes() {
+        let dir = tmpdir("group");
+        let mut sink = WalSink::create(&dir, None, FsyncPolicy::Group).unwrap();
+        sink.append(&batch_of(&[1, 2, 3])).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while sink.synced() == Some(0) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(
+            sink.synced().unwrap() >= 1,
+            "the flusher synced nothing in 5 s"
+        );
+        sink.roll().unwrap();
+        sink.append(&batch_of(&[4])).unwrap();
+        drop(sink);
+
+        let seqs = |index| {
+            let bytes = std::fs::read(WalSink::segment_path(&dir, index)).unwrap();
+            let mut out = Vec::new();
+            wal::replay(&bytes, wal::SEGMENT_HEADER_SIZE, &mut out).unwrap();
+            out.iter().map(|e| e.seq).collect::<Vec<_>>()
+        };
+        assert_eq!(seqs(0), [1, 2, 3]);
+        assert_eq!(seqs(1), [4], "the batch after the roll reached its segment");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Under `Tick` there is no flusher: every batch is synced on the loop.
+    #[test]
+    fn the_tick_policy_still_syncs_inline() {
+        let dir = tmpdir("tick");
+        let mut sink = WalSink::create(&dir, None, FsyncPolicy::Tick).unwrap();
+        sink.append(&batch_of(&[1])).unwrap();
+        sink.append(&batch_of(&[2])).unwrap();
+        assert_eq!(sink.synced(), None, "no flusher under Tick");
+        assert_eq!(sink.batches, 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// An empty tick costs no disk round trip. An idle daemon fsyncing on every
     /// tick would spend its budget on nothing.
     #[test]
     fn an_empty_batch_writes_nothing_and_does_not_fsync() {
         let dir = tmpdir("empty");
-        let mut sink = WalSink::create(&dir, Some(PolicyGeneration(1))).unwrap();
+        let mut sink = WalSink::create(&dir, Some(PolicyGeneration(1)), FsyncPolicy::Tick).unwrap();
         let before = std::fs::metadata(sink.current_segment()).unwrap().len();
         sink.append(&batch_of(&[])).unwrap();
         let after = std::fs::metadata(sink.current_segment()).unwrap().len();
@@ -262,7 +452,7 @@ mod tests {
     #[test]
     fn a_rolled_segment_starts_with_its_own_header_and_the_next_seq() {
         let dir = tmpdir("roll");
-        let mut sink = WalSink::create(&dir, Some(PolicyGeneration(3))).unwrap();
+        let mut sink = WalSink::create(&dir, Some(PolicyGeneration(3)), FsyncPolicy::Tick).unwrap();
         sink.append(&batch_of(&[10, 11])).unwrap();
         sink.roll().unwrap();
         sink.append(&batch_of(&[12])).unwrap();

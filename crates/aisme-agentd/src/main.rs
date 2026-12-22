@@ -51,6 +51,8 @@ struct RunArgs {
     /// Load the kernel sensor (`--sensor`). Asked for by an operator, never
     /// inferred: see `platform::requested_sensor`.
     sensor: bool,
+    /// How the WAL reaches the disk (`--fsync tick|group`, `ADR-13`).
+    fsync: wal::FsyncPolicy,
 }
 
 fn parse_run_args(rest: &[String]) -> std::io::Result<RunArgs> {
@@ -59,6 +61,9 @@ fn parse_run_args(rest: &[String]) -> std::io::Result<RunArgs> {
     let mut policy: Option<String> = None;
     let mut trace: Option<String> = None;
     let mut sensor = false;
+    // Group commit off the loop unless the operator asks for the one-tick
+    // crash window (`ADR-13`).
+    let mut fsync = wal::FsyncPolicy::Group;
     let mut it = rest.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -95,6 +100,13 @@ fn parse_run_args(rest: &[String]) -> std::io::Result<RunArgs> {
             // The kernel sensor, which needs root or CAP_BPF + CAP_PERFMON +
             // CAP_DAC_READ_SEARCH (tracefs is root-only; measured, `docs/20` M3).
             "--sensor" => sensor = true,
+            "--fsync" => {
+                fsync = match it.next().map(String::as_str) {
+                    Some("tick") => wal::FsyncPolicy::Tick,
+                    Some("group") => wal::FsyncPolicy::Group,
+                    _ => return Err(std::io::Error::other("--fsync needs `tick` or `group`")),
+                };
+            }
             other => return Err(std::io::Error::other(format!("unknown argument `{other}`"))),
         }
     }
@@ -104,6 +116,7 @@ fn parse_run_args(rest: &[String]) -> std::io::Result<RunArgs> {
         policy,
         trace,
         sensor,
+        fsync,
     })
 }
 
@@ -225,6 +238,7 @@ fn run_slice(dir: &std::path::Path, rest: &[String]) -> std::io::Result<()> {
         policy: policy_path,
         trace: trace_path,
         sensor: sensor_asked,
+        fsync,
     } = parse_run_args(rest)?;
 
     // The operator's policy, compiled at startup by the same F1 compiler
@@ -259,15 +273,7 @@ fn run_slice(dir: &std::path::Path, rest: &[String]) -> std::io::Result<()> {
         sensors.push(Box::new(aisme_core::mock::MockSensor::new(trace)));
     }
 
-    // `None`, not zero: nothing has published a policy to this daemon yet, and
-    // a segment claiming generation 0 answers a forensic reader wrongly rather
-    // than not at all. `aisme-loaderd --publish` tells it the real one.
-    let sink = wal::WalSink::create(dir, None).map_err(|e| std::io::Error::other(e.detail))?;
-    let segment = sink.current_segment();
-    // Taken before the sink moves into the engine: the control plane writes
-    // this cell when `aisme-loaderd --publish` reports a generation, and the
-    // sink reads it at each segment roll.
-    let generation = sink.generation_cell();
+    let (sink, segment, generation) = open_wal(dir, fsync)?;
     let mut engine = Engine::new(sensors, Box::new(sink), DetectorSet::new(), 512);
     engine
         .start(&SensorConfig::default())
@@ -329,9 +335,10 @@ fn run_slice(dir: &std::path::Path, rest: &[String]) -> std::io::Result<()> {
         None => println!("run: wal {}, until SIGTERM or SIGINT", segment.display()),
     }
     // The tick budget, and the pace. No sensor blocks — one with no events
-    // returns immediately — but the WAL's per-tick fsync does: measured at 17 ms
-    // on a host, against this 1 ms budget (`docs/22` point 17). Without the
-    // pace an idle loop spins a core
+    // returns immediately — and the WAL is group-committed off the loop by
+    // default (`ADR-13`), so a tick costs the drain, the resolver and a
+    // page-cache write; `--fsync tick` puts the disk back in it (17 ms measured
+    // on a host, against this 1 ms budget). Without the pace an idle loop spins a core
     // flat out, burns the §2.22 CPU budget on nothing, and drains no more
     // events for having tried. An idle tick sleeps what it did not spend; a
     // busy one does not sleep at all, so throughput under load is unaffected.
@@ -376,6 +383,29 @@ fn run_slice(dir: &std::path::Path, rest: &[String]) -> std::io::Result<()> {
     }
     finish(&totals, longest, parents.as_deref(), own_socket.as_deref());
     Ok(())
+}
+
+/// Open the run's WAL: the sink, its first segment's path, and the generation
+/// cell the control plane writes.
+///
+/// # Errors
+///
+/// The directory or the segment cannot be made, or the flusher cannot start.
+fn open_wal(
+    dir: &std::path::Path,
+    fsync: wal::FsyncPolicy,
+) -> std::io::Result<(wal::WalSink, std::path::PathBuf, ipc::GenerationCell)> {
+    // `None`, not zero: nothing has published a policy to this daemon yet, and
+    // a segment claiming generation 0 answers a forensic reader wrongly rather
+    // than not at all. `aisme-loaderd --publish` tells it the real one.
+    let sink =
+        wal::WalSink::create(dir, None, fsync).map_err(|e| std::io::Error::other(e.detail))?;
+    let segment = sink.current_segment();
+    // Taken before the sink moves into the engine: the control plane writes
+    // this cell when `aisme-loaderd --publish` reports a generation, and the
+    // sink reads it at each segment roll.
+    let generation = sink.generation_cell();
+    Ok((sink, segment, generation))
 }
 
 /// How many ticks a stop may spend draining what is still queued (`docs/22`
@@ -607,23 +637,20 @@ fn main() {
             }
             return;
         }
+        // The control plane serves a running engine (`docs/22` point 24). On
+        // its own it would accept declarations it has nowhere to record and
+        // registrations with no loop behind them, and nothing runs it that way.
         if flag == "--serve-ipc" {
-            let Some(path) = args.next() else {
-                eprintln!("--serve-ipc needs a socket path");
-                std::process::exit(1);
-            };
-            let owner = ipc::Peer::from_current_uid();
-            if let Err(e) = ipc::serve(std::path::Path::new(&path), owner.uid, || false) {
-                eprintln!("ipc: {e}");
-                std::process::exit(1);
-            }
-            return;
+            eprintln!(
+                "--serve-ipc needs --run <wal-dir>: the control plane serves a running engine"
+            );
+            std::process::exit(1);
         }
         eprintln!("unknown argument `{flag}`");
         std::process::exit(1);
     }
     println!(
-        "ipc: ready — `--serve-ipc <path>` serves the control plane (protocol {})",
+        "ipc: ready — `--run <wal-dir> --serve-ipc <path>` serves the control plane (protocol {})",
         aisme_proto::rpc::PROTOCOL_VERSION
     );
     match runtime::build() {
@@ -842,7 +869,7 @@ mod slice_tests {
         std::fs::create_dir_all(dir).unwrap();
         let sensors: Vec<Box<dyn Sensor>> =
             vec![Box::new(aisme_core::mock::MockSensor::new(opens(n)))];
-        let sink = crate::wal::WalSink::create(dir, None).unwrap();
+        let sink = crate::wal::WalSink::create(dir, None, crate::wal::FsyncPolicy::Group).unwrap();
         let segment = sink.current_segment();
         let mut engine = Engine::new(sensors, Box::new(sink), DetectorSet::new(), 512);
         engine.start(&SensorConfig::default()).unwrap();
@@ -907,7 +934,12 @@ mod slice_tests {
         let (declarations, declared) = crate::declare::DeclarationSensor::new();
         let sensors: Vec<Box<dyn Sensor>> = vec![Box::new(declarations)];
 
-        let sink = crate::wal::WalSink::create(&dir, Some(PolicyGeneration(4))).unwrap();
+        let sink = crate::wal::WalSink::create(
+            &dir,
+            Some(PolicyGeneration(4)),
+            crate::wal::FsyncPolicy::Group,
+        )
+        .unwrap();
         let segment = sink.current_segment();
         let mut engine = Engine::new(sensors, Box::new(sink), DetectorSet::new(), 16);
         engine.start(&SensorConfig::default()).unwrap();

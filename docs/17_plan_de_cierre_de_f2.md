@@ -632,7 +632,7 @@ was tested nowhere.
 ### 2. Verification
 
 - **`F2.WS.11` half B does not block the phase.** It is a done-condition of a task, and its first half
-  is measured; item 4 is what plan `:1360` places before the gate. The row must say which of the two
+  is measured; item 4 is what `F0.ASSET.02` row (`:1373`) places before the gate. The row must say which of the two
   blocks what, or the phase closes on a judgement rather than on the plan.
 - **A `SKIP` carries its reason on the same line.** `verify-backlog` skips today for a missing
   prerequisite and that is acceptable; a `SKIP` without a reason is a `FAIL` in disguise.
@@ -657,7 +657,7 @@ handoff note in `docs/ai/handoff/` naming what F3 inherits.
 
 ### Closing
 
-Verified against the `GATE F2` block as it stands and against plan `:1360` for the ordering. **No
+Verified against the `GATE F2` block as it stands and against `F0.ASSET.02` row (`:1373`) for the ordering. **No
 claim fell.** Open: it waits on item 4, which waits on item 3, which waits on one `sudo`.
 
 ---

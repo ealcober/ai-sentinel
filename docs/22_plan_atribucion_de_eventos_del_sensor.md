@@ -505,7 +505,12 @@ link to the shell is cut and 1 action is attributed; with it, 3 are.
 
 ## Point 13 — `register`'s documentation is attached to `json_string`
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented.** The block moved, unchanged, to directly above `fn register` in
+`crates/aisme-cli/src/run.rs`. `json_string` keeps its own. Acceptance, as written: after `cargo doc
+-p aisme-cli --no-deps --document-private-items`, `fn.register.html` has 2 matches of "Register the
+session" and `fn.json_string.html` has 0.
 
 **Emerged during implementation, not blocking, not implemented.**
 `crates/aisme-cli/src/run.rs`: the doc comment that explains `register` sits directly above
@@ -572,7 +577,32 @@ names the line as readiness, and that is now true. CHANGELOG *Fixed*.
 
 ## Point 15 — Plan citations by line number drift, and only task-anchored ones are checked
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented.**
+- **The tool**, `tools/plan-citations/` (`rewrite.py` and its README), rewrote **46** citations.
+  That is three more than the 43 counted while amplifying, which matched four digits only:
+  `docs/10`, `docs/12` and `docs/20` hold one three-digit citation each.
+- **`verify-docs`** gains `no document cites the plan by a bare line number`, and
+  `task_citations_resolve` reads `docs/`, `docs/ai/`, `docs/adr/` and `docs/design/`. Both
+  pass, and the wider read finds no stale anchored citation.
+- **Tests:** `a_bare_plan_citation_is_refused` and `citations_in_subdirectories_are_checked`, 1
+  passed each. A file planted with a bare citation makes `verify-docs` FAIL, and removing it
+  restores PASS.
+- `grep -rEc "plan \`?:[0-9]{4}"` reports 0 outside `docs/research/`.
+
+*Corrected during implementation:*
+- The tool is Python, not shell: it runs `git log` and `git show` per citation and parses the
+  output.
+- **Measured on its first dry run:** `git blame` resolved citations against the last commit that
+  touched the line. STATE:287 came out as `F0.GATE.05`, because that line was edited today. The
+  tool uses the oldest commit that added the citation (`git log --follow -S`).
+- A task merely mentioned on the cited line is not the citation's target: only a task's row is.
+- Four citations (`docs/14`, `docs/15` and two in `docs/17`) said "the recording" but pointed at
+  `F0.GATE.07`'s row when they were written. The tool reproduces that faithfully, and they were
+  corrected by hand to `F0.ASSET.02`, from their sentences. The README says its output must be
+  read.
+- CLAUDE.md's Conventions name the anchored form.
 
 **Emerged during implementation, not blocking, not implemented.** The plan grows, and every line
 added shifts what an informal `plan :NNNN` citation points at. `verify-docs` checks a citation that
@@ -1034,7 +1064,29 @@ daemon's own `/proc/self`**". CHANGELOG *Fixed*.
 
 ## Point 20 — The WAL's fsync moves off the hot loop
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented, host half.**
+- `FsyncPolicy`, the flusher, the roll hand-over and `Drop` in `crates/aisme-agentd/src/wal.rs`.
+- `--fsync tick|group` in `parse_run_args`.
+- `ADR-13`, the plan's `F1.RT.05` row, and the CHANGELOG.
+
+Measured:
+- `cargo test -p aisme-agentd wal::`: 5 passed, the two new ones included; the full `aisme-agentd`
+  suite passes.
+- `verify-budgets` and `test-skeleton`: PASS.
+- On the host, point 4's scenario without the sensor gave `run: longest tick` **34 µs** under
+  `group` and **15 950 µs** under `--fsync tick`.
+
+*Corrected during implementation:*
+- A sync that fails on the flusher is stored and returned by the next `append`. The loop stops on
+  it as it did when the sync was its own. The challenge above did not say how an error crosses
+  threads.
+- The three existing WAL tests assert per-tick behaviour, so they pass `FsyncPolicy::Tick`.
+- The WAL's opening moved into `open_wal`, because the new argument pushed `run_slice` past
+  clippy's 100 lines (102).
+
+**Guest half pending:** under 5 000 µs in point 4's scenario.
 
 **Split from point 17 by the owner's decision, 2026-12-22.** Point 4's run 4 measured
 `run: longest tick 295616 µs (tick 87, 10 event(s))`, the first fsync of a guest's fresh disk. It is not amplified in this run.
@@ -1138,7 +1190,26 @@ CHANGELOG *Changed*.
 
 ## Point 21 — The enter program records an empty path when the caller's page is not resident
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented on a corrected premise.** The implementation below marks a deferred open with bit 63
+of the stashed pointer. That leaves nowhere for the open's `flags` and `mode`, which the deferred
+event must carry: the recorder tells a read from a write by its flags. What
+`crates/aisme-ebpf/src/main.rs` does instead:
+- A map, `AISME_DEFERRED` (`pid_tgid` → `[flags, mode]`, 1 024 entries), whose presence is the mark.
+- `observe_openat`, on a failed path read, inserts there and `discard`s its slot. When the insert
+  fails it submits the empty-path event as before, so no open is lost to a full map.
+- `record_denial` becomes `complete_open`. It emits a deferred open whatever `ret` is (`Denied`
+  with `FLAG_INFERRED_FROM_EXIT` for `EACCES`/`EPERM`, `Observed` otherwise), with the path read at
+  exit and the stashed flags and mode. Denials with a readable path are unchanged.
+
+The L0 helpers `stash`/`unstash` and their test are therefore not written; the map needs no
+encoding. The exit program's doc comment and the loader's `PROGRAMS` comment say what it now does.
+The scenario counts empty paths (`paths: N empty`, checked against a three-line sample: 2 counted,
+the one with a path not). `cargo xtask build-ebpf`: PASS. The object has `AISME_DEFERRED`, and
+`sys_exit_openat` is 2 032 bytes.
+
+**Guest half pending:** `paths: 0 empty`, and `ws11: PASS` unchanged.
 
 **Emerged while amplifying point 19, not amplified in this run.** Run 3 recorded two opens with an
 empty path (seq 17 and 52, both from processes that had just started). `observe_openat` reads the
@@ -1215,7 +1286,17 @@ mark set. **Acceptance:**
 
 ## Point 22 — A crafted symlink to `/proc/self/fd/N` still resolves to the daemon's file
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented** as below, in `crates/aisme-linux/src/resolve.rs`:
+- the `openat2` probe at construction, and `uses_openat2()`;
+- `open_no_magic_links`, which `ask_kernel` uses when the probe passed;
+- the module comment's ceiling, which is 5.4 only.
+
+*Corrected during implementation:* `libc::open_how` is `non_exhaustive`, so it is built zeroed and
+its two fields set, with a safety comment, rather than with a struct expression.
+`cargo test -p aisme-linux resolve::`: 8 passed, `a_crafted_symlink_to_a_magic_link_is_left_unresolved`
+included. Clippy is clean. Plan *Hot loop* row; CHANGELOG *Fixed*.
 
 **Emerged while implementing point 19, not implemented.** Point 19 refuses the standard aliases,
 the daemon's own `/proc/<pid>`, and any result inside it. A symlink a session creates
@@ -1276,7 +1357,17 @@ unchanged. **Acceptance:** `cargo test -p aisme-linux resolve::` reports 8 passe
 
 ## Point 23 — The end hook's own open is attributed to the call it closes
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented** as below:
+- `declarers`, the guard and `Recorded::harness` in `crates/aisme-agentsim/src/record.rs`;
+- the `harness:` line in `aisme-agentsim --to-trace`'s summary;
+- the scenario's verdict at equality, with its header saying why.
+
+`cargo test -p aisme-agentsim hooks_own_action` passes, and `cargo test -p aisme-agentsim`: 31
+passed. Clippy is clean.
+
+**Guest half pending:** `attributed: 34 of the tool's 34`.
 
 **Emerged from point 4's run 4, not implemented.** Run 4 attributed 35 opens against the tool's 34.
 The 35th is `/proc/self/maps`, opened by the end hook itself (tgid 1068, seq 36, ts 142025625653).
@@ -1340,7 +1431,17 @@ The existing tests are unchanged and pass.
 
 ## Point 24 — The standalone `--serve-ipc` daemon leaves its socket file behind
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented** as below:
+- the refusal and the banner in `crates/aisme-agentd/src/main.rs`;
+- the `Declarations` comment in `ipc.rs`;
+- `serve_ipc_without_run_is_refused` in `tests/stop.rs`.
+
+`cargo test -p aisme-agentd` passes, with `stop.rs` at 5. *Corrected during implementation:* the
+challenge says `ipc::serve` stays because its own test drives it. In a binary crate a function only
+tests call is dead code, and clippy refused it, together with `generation_cell`, which only tests
+use too. Both are `#[cfg(test)]`, and their doc comments say so. Clippy is clean.
 
 **Emerged from the revision, not implemented.** Point 7 removes the daemon's own socket on the clean
 exit of `aisme-agentd --run`, after `SIGTERM` or `SIGINT` (`crates/aisme-agentd/src/main.rs`,
@@ -1395,7 +1496,22 @@ by construction. CHANGELOG *Changed*.
 
 ## Point 25 — Events the kernel drops are counted and never read
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented, host half.** The steps below, as written:
+- `DROPS_MAP`, `DropsWatch` (exported) and `sum_per_cpu` in `crates/aisme-linux/src/sensor.rs`;
+- `BpfSensor::drops`;
+- the third `SessionSensor` field and the second summary line in `platform`;
+- `rec.sh` `stop` and `seal`, the tool's README, and the CHANGELOG.
+
+Measured:
+- `cargo test -p aisme-linux per_cpu_drops`: 1 passed. Clippy is clean.
+- `rec.sh seal` against four test logs: a count of 0 passes the check; 12 is refused (`not sealing
+  an incomplete recording`); a sensor with no count line is refused (`completeness is unknown`); no
+  sensor prints `no sensor ran`.
+
+**Guest half pending:** the scenario's `sensor: 0 event(s) dropped` line (step 6 of *Order and
+measurements*).
 
 **Emerged from the revision, not implemented. Recommended before point 11.** The BPF program
 counts in `AISME_DROPS` every event it could not deliver: a full ring buffer, a full in-flight map,
@@ -1484,6 +1600,41 @@ it is non-zero.
 **5. Documentation.** `tools/reference-recording/README.md`, *Reading `stop`*: the drops line must
 be 0, and `seal` refuses otherwise. CHANGELOG *Fixed*.
 
+
+## Point 26 — A killed `forensicd --tail` can leave an empty cursor that blocks the next run
+
+**Estado:** IMPLEMENTADO
+
+**Emerged during the third implementation run, as a blocker of its own baseline.** The workspace
+baseline failed with `a_killed_tail_loses_nothing`
+(`tail failed: aisme-forensicd: cursor is not \`<segment> <offset>\`: ""`). Repeated alone, it
+passed 30 of 30. That intermittency made "0 new failures" unmeasurable.
+
+**1. Challenge.** `write_cursor` (`crates/aisme-forensicd/src/tail.rs`) used `std::fs::write`, which
+truncates the file and then writes it. A `SIGKILL` between the two leaves an empty cursor, and
+`read_cursor` refuses an empty cursor, rightly, because it does not parse. The next run then cannot
+start without a hand edit. The test kills a following tail at a random moment, so it catches the
+window only sometimes.
+- **Harm today:** yes, intermittent. A killed tail (an OOM kill, a `SIGKILL` from a service
+  manager) blocks the next one.
+- **Bias:** conservative (it refuses, and loses nothing), but it is an outage.
+- **Falsified by:** the cursor file's inode surviving a rewrite, which would mean an in-place write.
+
+**2. Verification.** Safe: write a temporary file beside the cursor and `rename` it over the
+cursor. That replaces it whole, so a reader or a killed run sees the old cursor or the new one. The
+temporary name ends in `.tmp`, which segment discovery ignores (`segment-*.wal` only). A power loss
+between the write and the rename is covered by the file system's rename-over ordering, not by an
+fsync. That ceiling is marked `ponytail:` in the code.
+
+**3. Implementation.** `write_cursor` writes `.forensicd-cursor.tmp`, then renames it to
+`.forensicd-cursor`.
+
+**4. Tests.** New: `a_cursor_is_replaced_whole_not_truncated_in_place`. Two writes, the inode
+changes, the second cursor reads back, and no temporary file is left. **Acceptance:** `cargo test
+-p aisme-forensicd` passes, 4 unit tests and 6 integration tests. The reversion check (the new test
+failing against the in-place write) runs as a canary after the commit.
+
+**5. Documentation.** The comment at `write_cursor`. CHANGELOG *Fixed*.
 ---
 
 ## Order and measurements

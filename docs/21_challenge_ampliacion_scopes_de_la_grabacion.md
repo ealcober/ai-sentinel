@@ -49,7 +49,7 @@ header and no session). Two ways out:
   session its own scope crippled: 145 benign writes refused, including this repository's pty tests.
 - **(b) Seal the attempt as it is**, with its denials stated beside it.
 
-(b) contradicts the specification the fixture exists to meet: plan `:1373` says the recording is
+(b) contradicts the specification the fixture exists to meet: `F0.ASSET.02` row (`:1373`) says the recording is
 made *"so the agent is refused no write it would otherwise make"*, and the attempt refused 145.
 
 - **Harm today:** the loaded daemon is a sensor load the exception does not cover. No session is
@@ -64,7 +64,7 @@ then the loaded daemon is stopped (`rec.sh stop`), which detaches the sensor.
 **3. Implementation.**
 - Stop the daemon now: `bash rec.sh stop`.
 - Under (a), write `docs/adr/11_one-re-record-of-the-reference-trace.md` from `00_template.md`:
-  *Status* Accepted; *Supersedes* ADR-10; *Context* — the attempt, the table above, plan `:1373`'s
+  *Status* Accepted; *Supersedes* ADR-10; *Context* — the attempt, the table above, `F0.ASSET.02` row (`:1373`)'s
   sentence; *Decision* — everything ADR-10 and its amendment permit, plus **one** re-record with the
   scope set point 2 decides; the tripwire unchanged (`platform::probe()` and
   `nothing_measured_means_no_bpf_load_is_attempted_on_the_host` untouched, no test, gate or hook
@@ -177,7 +177,7 @@ set"*. The attempt falsifies both.
 **2. Verification.** Clear. The new wording depends only on point 2's outcome, and it is written
 for both outcomes below.
 
-**3. Implementation.** Replace the sentence in plan `:1373` from *"`aisme run` still applies its
+**3. Implementation.** Replace the sentence in `F0.ASSET.02` row (`:1373`) from *"`aisme run` still applies its
 Landlock write scope, and for the recording that scope covers…"* through *"…(`docs/20` point 5)."*:
 - **Under A:** *"`aisme run` still applies its Landlock write scope, and for the recording that scope
   is `/`: the ruleset is loaded and refuses nothing the user's own permissions allow, so the recorded
@@ -194,7 +194,7 @@ the first attempt showed insufficient (`docs/21`)"*.
 
 **5. Documentation.** As above. CHANGELOG under *Changed*, one line.
 
-**Closing paragraph.** Verified against plan `:1373` and `docs/20:139-151`. No open item beyond
+**Closing paragraph.** Verified against `F0.ASSET.02` row (`:1373`) and `docs/20:139-151`. No open item beyond
 point 2's choice, which selects the wording.
 
 ## Point 4 — The README's scope advice does not let Claude Code save its state

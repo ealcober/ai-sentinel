@@ -91,11 +91,20 @@ pub fn read_cursor(dir: &Path) -> Result<Cursor, String> {
 /// The write. A cursor that cannot be persisted is fatal: continuing would
 /// print records the next run prints again, without bound.
 pub fn write_cursor(dir: &Path, cursor: Cursor) -> Result<(), String> {
-    std::fs::write(
-        cursor_path(dir),
-        format!("{} {}\n", cursor.segment, cursor.offset),
-    )
-    .map_err(|e| format!("cursor: {e}"))
+    // **Written beside and renamed over, never truncated in place** (`docs/22`
+    // point 26). `rename` replaces the file whole, so a reader — or the next
+    // run, after this one was killed mid-write — finds the old cursor or the
+    // new one and never an empty file, which `read_cursor` refuses.
+    //
+    // ponytail: no fsync before the rename. A kill is covered; a power loss
+    // between the two relies on the file system ordering them (ext4's
+    // `auto_da_alloc` does for rename-over). Add a `sync_data` on the
+    // temporary file if a cursor must survive that too.
+    let path = cursor_path(dir);
+    let fresh = path.with_extension("tmp");
+    std::fs::write(&fresh, format!("{} {}\n", cursor.segment, cursor.offset))
+        .map_err(|e| format!("cursor: {e}"))?;
+    std::fs::rename(&fresh, &path).map_err(|e| format!("cursor: {e}"))
 }
 
 /// The segment indices present, ascending.
@@ -277,8 +286,52 @@ pub fn run(args: &[String]) -> u8 {
 // A panic is the failure report in a test; the daemon's code stays denied.
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::{parse_cursor, render, Cursor};
+    use super::{cursor_path, parse_cursor, read_cursor, render, write_cursor, Cursor};
     use aisme_ebpf_common::{EventKind, RawEvent};
+
+    /// **The cursor is replaced whole, never truncated in place** (`docs/22`
+    /// point 26): each write is a new file renamed over the old one, so a run
+    /// killed between truncating and writing cannot leave the empty cursor the
+    /// next run would refuse. The inode changing is what a rename does and an
+    /// in-place write never does.
+    #[test]
+    fn a_cursor_is_replaced_whole_not_truncated_in_place() {
+        use std::os::unix::fs::MetadataExt as _;
+        let dir = std::env::temp_dir().join(format!("aisme-cursor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("tmp");
+        write_cursor(
+            &dir,
+            Cursor {
+                segment: 0,
+                offset: 64,
+            },
+        )
+        .expect("first");
+        let first = std::fs::metadata(cursor_path(&dir)).expect("cursor").ino();
+        write_cursor(
+            &dir,
+            Cursor {
+                segment: 1,
+                offset: 384,
+            },
+        )
+        .expect("second");
+        let second = std::fs::metadata(cursor_path(&dir)).expect("cursor").ino();
+        assert_ne!(first, second, "rewritten in place, not replaced");
+        assert_eq!(
+            read_cursor(&dir).expect("parses"),
+            Cursor {
+                segment: 1,
+                offset: 384
+            }
+        );
+        assert!(
+            !cursor_path(&dir).with_extension("tmp").exists(),
+            "no temporary file is left"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_cursor_round_trips_and_a_malformed_one_is_named() {

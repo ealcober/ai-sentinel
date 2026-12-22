@@ -32,9 +32,10 @@ load):
   oom_score_adj`. That puts `pid` at 8 and `clone_flags` at 32. `CLONE_THREAD` in `clone_flags`
   separates a thread from a process.
 
-Not verified here, and settled by the guest runs named below:
-- that `task_newtask` fires in the parent's context (`copy_process`);
-- that the offsets are 8 and 32 on the 5.4 and 6.8 kernels of the VM matrix.
+Verified in guests on 2026-12-22:
+- `task_newtask` fires in the parent's context: every in-session event in `docs/22` point 4's
+  run 4 carried its real parent, 97 of 97.
+- The offsets are 8 and 32 on 5.4 and 6.8 (`vm probe`).
 
 ## Decision
 
@@ -76,11 +77,11 @@ fill, which stays in place. `RawEvent`'s layout does not change: `ppid` was alre
 
 ## Follow-up actions
 
-- [ ] `cargo xtask vm probe ubuntu-20.04` and `ubuntu-24.04`: both `task_newtask_offset` rows
-  `MATCHES`.
-- [ ] `--load-sensor` on ubuntu-20.04 accepts the three-program object.
-- [ ] `docs/22` point 4's scenario: `attribution: PASS`, with `0 without one` on its `sensor:`
-  parent line.
+- [x] `cargo xtask vm probe ubuntu-20.04` and `ubuntu-24.04`: both `task_newtask_offset` rows
+  `MATCHES` (2026-12-22).
+- [ ] `--load-sensor` on debian-11 (5.10, the oldest kernel F2 supports) accepts the three-program
+  object. 5.4 refuses the ring buffer first, as F2's scope expects.
+- [x] `docs/22` point 4's scenario: `attribution: PASS`, `0 without one` (2026-12-22, 6.8).
 
 ## Sources
 

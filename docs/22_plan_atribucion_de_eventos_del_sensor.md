@@ -161,9 +161,24 @@ the check. The existing six tests are unchanged. Acceptance: `cargo test -p xtas
 
 ## Point 4 — The join is proven in a guest before the host is used again
 
-**Estado:** BLOQUEO
+**Estado:** IMPLEMENTADO
 
-**BLOQUEO:** the guest run itself, which the owner launches: `cargo xtask vm run ubuntu-24.04 --with-dist -- "$(cat tests/scenarios/f0_asset02_attribution.sh)"`. It must print `attribution: PASS`. The scenario exists, and its mechanics were dry-run on the host with the sensor taken out (no BPF loaded). The daemon was ready on its `ipc: serving` line, the session registered, the hook's two payloads landed (`1 tool call`), the summary parsed, and with no sensor the verdict was the expected `FAIL … did not meet` with the WAL head. The declarations in that WAL carry `ts=21993712683941`, the boot clock, which shows point 1 end to end through the real binaries. Found by the dry run and fixed: the binary path inside the agent shell was unquoted, so a path with a space split.
+**Passed, run 4, 2026-12-22** (ubuntu-24.04, kernel 6.8, `aisme-agentd` `dae02b8672b5`, after points
+16–19). The verdicts, verbatim:
+- `sensor: 97 event(s) carried their parent from the kernel, 1 given theirs from /proc, 0 without one`
+- `run: final drain: 0 event(s) in 1 tick(s)`
+- `resolver: 0 path(s) under the daemon's own /proc`
+- `tool calls: 1 · attributed: 35 of the tool's 34 open(s) · ambiguous: 0 · unattributed: 63`
+- `attribution: PASS`
+
+The one parent from `/proc` is the supervisor's (tgid 1058, created outside the session). The 35th
+attributed open is the end hook's own `/proc/self/maps` (point 23). The 63 unattributed are the
+start hook's own open, the agent shell's, the supervisor's and the probe's: none falls inside the
+declared call. Pasted into STATE's Done table.
+
+*Earlier runs, kept for the record:*
+
+~~**BLOQUEO:**~~ *(resolved by run 4 above)* the guest run itself, which the owner launches: `cargo xtask vm run ubuntu-24.04 --with-dist -- "$(cat tests/scenarios/f0_asset02_attribution.sh)"`. It must print `attribution: PASS`. The scenario exists, and its mechanics were dry-run on the host with the sensor taken out (no BPF loaded). The daemon was ready on its `ipc: serving` line, the session registered, the hook's two payloads landed (`1 tool call`), the summary parsed, and with no sensor the verdict was the expected `FAIL … did not meet` with the WAL head. The declarations in that WAL carry `ts=21993712683941`, the boot clock, which shows point 1 end to end through the real binaries. Found by the dry run and fixed: the binary path inside the agent shell was unquoted, so a path with a space split.
 
 **Guest runs, 2026-12-22**, on the same binaries (`aisme-agentd` `05c0ffdc9269`):
 1. `tool calls: 0`, 10 opens, all with a parent. No declaration reached the WAL, and no open
@@ -582,8 +597,18 @@ row; README; CHANGELOG. Measured:
 - `cargo xtask build-ebpf`: PASS. The object has a `task_newtask` function in its `tracepoint`
   section and an `AISME_PARENTS` map (`readelf -s`).
 
-**Guest half pending**: acceptance steps 3–5 are the owner's VM runs (step 4 of *Order and
-measurements*). *Corrected during implementation:* step 4 below names two existing tests as
+**Guest half, measured 2026-12-22:**
+- Step 3 holds: `task_newtask_offset pid = 8  MATCHES` and `clone_flags = 32  MATCHES` on 5.4
+  (`5.4.0-216-generic`) and on 6.8 (`6.8.0-138-generic`).
+- Step 5 holds: point 4's run 4, `0 without one`, `attribution: PASS`.
+- Step 4 is refuted as written. `--load-sensor` on 5.4 is `REFUSED` at `AISME_EVENTS`: no
+  `BPF_MAP_TYPE_RINGBUF` below 5.8. F2's scope already excludes those kernels (the perf-buffer
+  fallback is `F3.PT.*`), so the refusal is the one F2 is meant to give, and it judges nothing about
+  `task_newtask`. The oldest kernel F2 supports in the VM matrix is debian-11 (5.10). Loading the
+  three-program object there is the check step 4 meant. It is open, and it does not block point 11,
+  whose host runs 7.2.15.
+
+ *Corrected during implementation:* step 4 below names two existing tests as
 reading `snapshot()`. Only `a_vanished_process_has_no_parent_and_is_counted` does
 (`crates/aisme-linux/src/sensor.rs`); `the_parent_is_read_from_proc_stat` calls `read_parent`.
 
@@ -927,7 +952,8 @@ daemon's own `/proc/self`**". CHANGELOG *Fixed*.
 
 **Estado:** PENDIENTE
 
-**Split from point 17 by the owner's decision, 2026-12-22.** It is not amplified in this run.
+**Split from point 17 by the owner's decision, 2026-12-22.** Point 4's run 4 measured
+`run: longest tick 295616 µs (tick 87, 10 event(s))`, the first fsync of a guest's fresh disk. It is not amplified in this run.
 Point 17 measures the stall (17 429 µs for a one-event tick on a host, at least 37 ms in a guest)
 and removes attribution's dependence on it. The loop's latency remains: every event waits behind a
 disk round trip, and `WalSink` promises a reader that an offset is durable once fsynced
@@ -969,6 +995,24 @@ the magic link to the daemon's own descriptor, and the result is the daemon's fi
 - **Direction:** resolve with `openat2(…, RESOLVE_NO_MAGICLINKS)` where the kernel has it (5.6 and
   later), and keep point 19's checks where it does not (5.4, `ENOSYS`).
 
+## Point 23 — The end hook's own open is attributed to the call it closes
+
+**Estado:** PENDIENTE
+
+**Emerged from point 4's run 4, not implemented.** Run 4 attributed 35 opens against the tool's 34.
+The 35th is `/proc/self/maps`, opened by the end hook itself (tgid 1068, seq 36, ts 142025625653).
+That is after the start declaration (142021701378) and before the end one (142025964380). The
+hook is a sibling of the call under the agent, and one call is in flight, so the sibling rule
+attributes it. The scenario excludes the end hook from *expected*; the recorder does not exclude
+it from *attributed*.
+- **Harm today:** small. Each tool call's end hook adds its own opens to that call: one for a static
+  `aisme declare` (Rust's runtime reads `/proc/self/maps`).
+- **Bias:** optimistic. It overstates attribution by the harness's own machinery.
+- **Falsified by:** a recording where the end hook's opens are unattributed or marked as the hook's.
+- **Direction, to decide:** the recorder knows each declaration's `tgid`. An action whose tgid is a
+  declaring process (a hook) could be recorded as the harness's and kept out of the tool call.
+  Whether the reference trace wants that is the format's question (`docs/20`).
+
 ---
 
 ## Order and measurements
@@ -1009,6 +1053,9 @@ the magic link to the daemon's own descriptor, and the result is the daemon's fi
 - *"`attribution: PASS`"* (guest runs 2 and 3): the check accepted any single action, where the
   plan asked for the tool's own. Lesson: when implementing an acceptance check, a weaker predicate
   than the plan's is a defect, not a simplification.
+- *"`--load-sensor` on 5.4 judges the three-program object"* (mine, point 17's acceptance step 4):
+  5.4 refuses the ring buffer before any program is judged, and F2 does not support it. Lesson:
+  the oldest kernel for a check is the oldest the phase supports, not the oldest in the matrix.
 - *"A check on the resolved result covers every route through `/proc/self`"* (mine, point 19's
   amplification): a magic link (`/proc/self/fd/N`, `exe`, `cwd`, `root`) resolves to the real file,
   so `/dev/stdout` came back as the process's own output file. Lesson: in `/proc`, a link and its
@@ -1022,11 +1069,11 @@ the magic link to the daemon's own descriptor, and the result is the daemon's fi
   **Measured** in point 4's run 3: 88 of 98 opens, behind the stall of point 17.
 - That guest run 1's lost declarations are point 17's stall plus point 18's shutdown. Fits every
   number in that run; not reproduced on demand.
-- That `task_newtask` fires in the **parent's** context, so that the current tgid is the parent
-  (point 17). It is from `copy_process`, whose source is not in the installed headers. Point 17's
-  acceptance step 5 settles it: an in-session event whose `ppid` is its real parent.
-- That `task_newtask`'s offsets on 5.4 and 6.8 are 8 and 32 (point 17). Only the 7.2.15 headers were
-  read. `vm probe` settles it.
+- ~~That `task_newtask` fires in the **parent's** context (point 17).~~ **Measured** in point 4's
+  run 4: every in-session event carried its real parent, 97 of 97 (`ppid` 1058 → 1061 → 1065 →
+  1066 matches the scenario's process tree).
+- ~~That `task_newtask`'s offsets on 5.4 and 6.8 are 8 and 32 (point 17).~~ **Measured** by
+  `vm probe`: `MATCHES` on both.
 - That older kernels declared `sched_process_fork`'s command names as fixed 16-byte arrays, so that
   its offsets move across the matrix. It is from memory. Point 17's choice does not rest on it
   alone: the 7.2.15 layout with `__string` and the missing thread/process distinction are both

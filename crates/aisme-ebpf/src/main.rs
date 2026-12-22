@@ -87,11 +87,14 @@ static AISME_DEFERRED: HashMap<u64, [u32; 2]> = HashMap::with_max_entries(1024, 
 #[map]
 static AISME_PARENTS: LruHashMap<u32, u32> = LruHashMap::with_max_entries(16384, 0);
 
-/// The event ring. 256 KiB holds 819 events of [`RAW_EVENT_SIZE`]; the loader
-/// may coerce the size, and the kernel requires a power-of-two multiple of the
-/// page size.
+/// The event ring: 4 MiB holds about 12 787 events of [`RAW_EVENT_SIZE`] (plus
+/// each record's 8-byte header), 57 ms at the 225 opens per millisecond a real
+/// session peaked at — more than its longest measured tick, 39 ms, during which
+/// a 256 KiB ring (819 events) dropped 1 375 (`docs/22` point 30). The loader may
+/// coerce the size, and the kernel requires a power-of-two multiple of the page
+/// size.
 #[map]
-static AISME_EVENTS: RingBuf = RingBuf::with_byte_size(256 * 1024, 0);
+static AISME_EVENTS: RingBuf = RingBuf::with_byte_size(4 * 1024 * 1024, 0);
 
 /// Per-CPU monotonic sequence. Per-CPU is what makes it monotonic without an
 /// atomic: one producer per CPU, so `seq` totally orders that producer's events

@@ -4,7 +4,7 @@ The measurement batch that established, on the owner's host, what the reference 
 before it may load the sensor (`docs/20` points 3 and 4; M2 and M3 there). It is kept as the record
 of exactly what was run, and to rerun on a new kernel.
 
-**It loads a BPF program on the host**, which only ADR-10's amendment and ADR-11 permit, and only
+**It loads a BPF program on the host**, which only ADR-10's amendment, ADR-11 and ADR-14 permit, and only
 for the reference recording. It is not a test and no gate runs it.
 
 ## What it measures

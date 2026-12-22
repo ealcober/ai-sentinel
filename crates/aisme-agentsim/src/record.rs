@@ -24,7 +24,7 @@
 //! recovering the format in one crate also puts the round trip inside one
 //! crate's tests, which is where it belongs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use aisme_ebpf_common::{EventKind, Outcome, Payload, RawEvent};
@@ -74,6 +74,86 @@ pub struct Recorded {
     /// process's own loader opens" as unattributed). Counted apart so a reader
     /// can tell the harness's share from a hook that was not firing.
     pub harness: u32,
+    /// The agent's own actions, inside `unattributed` (`docs/22` point 28).
+    pub agent: u32,
+    /// Actions of agent children born before the call in flight, inside
+    /// `unattributed` (`docs/22` point 28).
+    pub background: u32,
+}
+
+/// The process that spawns the hooks: the deepest common ancestor of every
+/// declarer's **parent** (`docs/22` point 28).
+///
+/// Claude Code runs each hook through `sh -c`, so a declarer's parent is a hook
+/// shell and its grandparent the agent; a harness that runs `aisme declare`
+/// directly makes the parent the agent itself. Both resolve here: distinct hook
+/// shells share the agent as their deepest common ancestor, and identical
+/// parents are the agent. A session with one declarer has one parent, taken as
+/// the agent.
+fn agent_of(declarers: &BTreeSet<u32>, parents: &BTreeMap<u32, u32>) -> Option<u32> {
+    let mut chains: Vec<Vec<u32>> = Vec::new();
+    for declarer in declarers {
+        let Some(&first) = parents.get(declarer).filter(|p| **p != 0) else {
+            continue;
+        };
+        let mut chain = vec![first];
+        while chain.len() < MAX_ANCESTRY {
+            match parents.get(chain.last()?) {
+                Some(&next) if next != 0 && !chain.contains(&next) => chain.push(next),
+                _ => break,
+            }
+        }
+        chains.push(chain);
+    }
+    let (first, rest) = chains.split_first()?;
+    first
+        .iter()
+        .copied()
+        .find(|candidate| rest.iter().all(|chain| chain.contains(candidate)))
+}
+
+/// The harness: every declarer, and every ancestor of one strictly below the
+/// agent — the hook shells (`docs/22` point 28).
+fn harness_of(
+    declarers: &BTreeSet<u32>,
+    parents: &BTreeMap<u32, u32>,
+    agent: Option<u32>,
+) -> BTreeSet<u32> {
+    let mut harness = declarers.clone();
+    for declarer in declarers {
+        let mut current = *declarer;
+        for _ in 0..MAX_ANCESTRY {
+            match parents.get(&current) {
+                Some(&next) if next != 0 && Some(next) != agent && next != current => {
+                    harness.insert(next);
+                    current = next;
+                }
+                _ => break,
+            }
+        }
+    }
+    harness
+}
+
+/// Each process's birth: its first event, lowered to the earliest event of any
+/// descendant, because a parent can be seen only through its children.
+fn births(events: &[RawEvent], parents: &BTreeMap<u32, u32>) -> BTreeMap<u32, u64> {
+    let mut birth: BTreeMap<u32, u64> = BTreeMap::new();
+    for event in events {
+        let mut current = event.tgid;
+        for _ in 0..MAX_ANCESTRY {
+            if current == 0 {
+                break;
+            }
+            let entry = birth.entry(current).or_insert(event.ts_ns);
+            *entry = (*entry).min(event.ts_ns);
+            match parents.get(&current) {
+                Some(&next) if next != current => current = next,
+                _ => break,
+            }
+        }
+    }
+    birth
 }
 
 /// The action this event kind becomes, or `None` when the format has none.
@@ -112,12 +192,6 @@ pub fn hash64(bytes: &[u8]) -> u64 {
 struct Declaration {
     /// The process that made it, from `SO_PEERCRED`.
     tgid: u32,
-    /// **That process's parent**, derived by the daemon from `/proc`.
-    ///
-    /// A pre-tool hook is a *sibling* of the subprocess its tool spawns — both
-    /// are children of the agent — so a declaration whose `tgid` is not in the
-    /// action's ancestry can still explain it when its **parent** is.
-    ppid: u32,
     /// When.
     ts_ns: u64,
     /// The ground truth this declaration's actions will carry.
@@ -133,6 +207,14 @@ enum Attribution {
     Token(u64),
     /// No declaration in the action's ancestry explains it.
     Unexplained,
+    /// The agent's own action (`docs/22` point 28). An in-process tool and the
+    /// agent's housekeeping open files from the same process, and nothing in a
+    /// process identity tells them apart, so a ground truth does not guess.
+    Agent,
+    /// An agent child born **before** the call in flight, acting during it: a
+    /// server started at launch (an MCP server, `docs/22` point 28), whose own
+    /// work cannot be told apart from the work a call asked of it.
+    Background,
     /// More than one tool call was in flight, so **which** of them caused this
     /// action is not knowable from the recording.
     ///
@@ -231,7 +313,7 @@ pub fn from_events(events: &[RawEvent]) -> Recorded {
     let mut closed: Vec<(u64, u64)> = Vec::new();
     // Every process that declared, start **or** end: its own actions are the
     // harness's, whatever the rules below would match (`docs/22` point 23).
-    let mut declarers: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+    let mut declarers: BTreeSet<u32> = BTreeSet::new();
     for event in events {
         if event.kind.decode() != Ok(EventKind::ToolCall) {
             continue;
@@ -247,7 +329,6 @@ pub fn from_events(events: &[RawEvent]) -> Recorded {
         let len = usize::from(semantic.name_len).min(semantic.tool_name.len());
         declarations.push(Declaration {
             tgid: event.tgid,
-            ppid: event.ppid,
             ts_ns: event.ts_ns,
             token: token_for(event.tgid, event.ts_ns, semantic.toolcall_id),
             name: String::from_utf8_lossy(&semantic.tool_name[..len]).into_owned(),
@@ -255,6 +336,11 @@ pub fn from_events(events: &[RawEvent]) -> Recorded {
         opened.push((event.ts_ns, semantic.toolcall_id));
     }
     let in_flight = in_flight_from(&opened, &closed);
+    // The agent, and the harness: every declarer and every ancestor of one below
+    // the agent — the hook shells (`docs/22` point 28).
+    let agent = agent_of(&declarers, &parents);
+    let harness_procs = harness_of(&declarers, &parents, agent);
+    let birth = births(events, &parents);
 
     let origin = events.iter().map(|e| e.ts_ns).min().unwrap_or(0);
     let mut trace = Trace {
@@ -262,9 +348,14 @@ pub fn from_events(events: &[RawEvent]) -> Recorded {
         entries: Vec::with_capacity(events.len()),
     };
     let mut skipped: BTreeMap<String, u32> = BTreeMap::new();
-    let mut unattributed = 0;
-    let mut ambiguous = 0;
-    let mut harness = 0;
+    let mut tally = Tally::default();
+    let known = Known {
+        parents: &parents,
+        declarations: &declarations,
+        in_flight: &in_flight,
+        agent,
+        birth: &birth,
+    };
 
     for event in events {
         let Ok(kind) = event.kind.decode() else {
@@ -293,32 +384,16 @@ pub fn from_events(events: &[RawEvent]) -> Recorded {
                 found.map_or(0, |d| d.token),
                 found.map_or(String::new(), |d| d.name.clone()),
             )
-        } else if declarers.contains(&event.tgid) {
-            // A hook's own action: unattributed by the format's rule, and its
-            // descendants still walk the ancestry below, because a process
-            // that declares and then forks is what that rule is for.
-            unattributed += 1;
-            harness += 1;
+        } else if harness_procs.contains(&event.tgid) {
+            // A hook's own action, or its shell's: unattributed by the format's
+            // rule, and a declarer's descendants still walk the ancestry below,
+            // because a process that declares and then forks is what that rule
+            // is for.
+            tally.unattributed += 1;
+            tally.harness += 1;
             (0, String::new())
         } else {
-            let token = match attribute(event, &parents, &declarations, &in_flight) {
-                Attribution::Token(token) => token,
-                Attribution::Unexplained => {
-                    unattributed += 1;
-                    0
-                }
-                // `0` on the wire like an unexplained action: the format has one
-                // way to say *no ground truth* and a second would change
-                // `F1.SIM.02`. The **counts** are what tell them apart, and they
-                // are different problems — many ambiguous means a session with
-                // heavy parallelism, many unexplained means a hook that was not
-                // firing.
-                Attribution::Ambiguous => {
-                    ambiguous += 1;
-                    0
-                }
-            };
-            (token, String::new())
+            (tally.token(attribute(event, &known)), String::new())
         };
         trace.entries.push(Entry {
             t_offset_us: (event.ts_ns.saturating_sub(origin)) / 1_000,
@@ -334,9 +409,48 @@ pub fn from_events(events: &[RawEvent]) -> Recorded {
     Recorded {
         trace,
         skipped,
-        unattributed,
-        ambiguous,
-        harness,
+        unattributed: tally.unattributed,
+        ambiguous: tally.ambiguous,
+        harness: tally.harness,
+        agent: tally.agent,
+        background: tally.background,
+    }
+}
+
+/// The counts a recording keeps beside its trace.
+#[derive(Default)]
+struct Tally {
+    unattributed: u32,
+    ambiguous: u32,
+    harness: u32,
+    agent: u32,
+    background: u32,
+}
+
+impl Tally {
+    /// The token an attribution writes, counting it.
+    ///
+    /// Everything but a `Token` writes `0` on the wire: the format has one way
+    /// to say *no ground truth*, and a second would change `F1.SIM.02`. The
+    /// **counts** are what tell them apart, and they are different problems —
+    /// many ambiguous means a session with heavy parallelism, many unexplained
+    /// means a hook that was not firing, many `agent` or `background` means a
+    /// session whose in-process tools or launched servers did the work.
+    fn token(&mut self, attribution: Attribution) -> u64 {
+        match attribution {
+            Attribution::Token(token) => return token,
+            Attribution::Ambiguous => self.ambiguous += 1,
+            Attribution::Unexplained => self.unattributed += 1,
+            Attribution::Agent => {
+                self.unattributed += 1;
+                self.agent += 1;
+            }
+            Attribution::Background => {
+                self.unattributed += 1;
+                self.background += 1;
+            }
+        }
+        0
     }
 }
 
@@ -389,61 +503,48 @@ fn in_flight_from(opened: &[(u64, u64)], closed: &[(u64, u64)]) -> InFlight {
     InFlight { marks: out }
 }
 
-/// Who caused this action: a declaration, nobody, or more than one.
+/// What the join knows about a recording, built once and read per action.
+struct Known<'a> {
+    parents: &'a BTreeMap<u32, u32>,
+    declarations: &'a [Declaration],
+    in_flight: &'a InFlight,
+    /// The process that spawns the hooks (`agent_of`), when any declared.
+    agent: Option<u32>,
+    /// Each process's birth (`births`).
+    birth: &'a BTreeMap<u32, u64>,
+}
+
+/// Who caused this action: a declaration, nobody, more than one, the agent
+/// itself, or a background child.
 ///
-/// **Ambiguity is decided from the in-flight count, before a candidate is
-/// chosen.** With one call running the attribution is exact even when several
-/// finished declarations still match; with two, no candidate set can say which
-/// of them caused the action, and picking the most recent would be a guess that
-/// happens to agree with the correlator being measured.
+/// **An ancestor's own declaration is exact, whatever else is running.** A
+/// process that declares and then forks contains the action in its subtree, and
+/// no other declarer's subtree does — so that is asked first, at every level.
 ///
-/// A **candidate** is a declaration whose `tgid` is the ancestor being examined
-/// **or** whose `ppid` is. The second clause is what lets a pre-tool hook
-/// explain anything at all: it is a sibling of the subprocess its tool spawns,
-/// never an ancestor of it.
-fn attribute(
-    event: &RawEvent,
-    parents: &BTreeMap<u32, u32>,
-    declarations: &[Declaration],
-    in_flight: &InFlight,
-) -> Attribution {
+/// **Otherwise the action is the call's when it descends from the agent**
+/// (`docs/22` point 28): the agent spawns the hooks (through `sh -c`, for Claude
+/// Code) and the tools' processes alike, so the hook is never in the tool's
+/// lineage and the agent always is. Exactly one call in flight attributes it;
+/// two or more make it ambiguous, decided from the in-flight count before any
+/// candidate is chosen, since picking the most recent would be a guess that
+/// agrees with the correlator being measured. The agent's own actions, and those
+/// of an agent child born before the call started, are counted apart and never
+/// attributed: a ground truth does not guess.
+fn attribute(event: &RawEvent, known: &Known<'_>) -> Attribution {
+    let parents = known.parents;
     let mut current = event.tgid;
     for _ in 0..MAX_ANCESTRY {
         if current == 0 {
             break;
         }
-        // **An ancestor's own declaration is exact, whatever else is running.**
-        // The declaring process is in this action's lineage, so its subtree
-        // contains the action and no other declarer's subtree does. This is the
-        // case a process that declares and then forks produces, and concurrency
-        // cannot confuse it — which is why the in-flight count is not consulted
-        // here.
-        let mine = declarations
+        let mine = known
+            .declarations
             .iter()
             .filter(|d| d.tgid == current && d.ts_ns <= event.ts_ns)
             .max_by_key(|d| d.ts_ns);
         if let Some(found) = mine {
             return Attribution::Token(found.token);
         }
-
-        // **A sibling's declaration needs the count.** A pre-tool hook is a
-        // child of the agent and so is the subprocess its tool spawns, so every
-        // hook of the session matches here at once. Which of them was running
-        // is knowable only from how many calls were in flight.
-        let sibling = declarations
-            .iter()
-            .filter(|d| d.ppid == current && d.ts_ns <= event.ts_ns)
-            .max_by_key(|d| d.ts_ns);
-        if let Some(found) = sibling {
-            return match in_flight.at(event.ts_ns) {
-                Flight::One => Attribution::Token(found.token),
-                // Nothing was running: the declarations that match had all
-                // ended, so this action belongs to no tool call.
-                Flight::Idle => Attribution::Unexplained,
-                Flight::Several => Attribution::Ambiguous,
-            };
-        }
-
         match parents.get(&current) {
             Some(next) if *next != current => current = *next,
             // The chain broke: the parent never appeared in this recording, so
@@ -452,7 +553,52 @@ fn attribute(
             _ => break,
         }
     }
-    Attribution::Unexplained
+
+    let Some(agent) = known.agent else {
+        return Attribution::Unexplained;
+    };
+    if event.tgid == agent {
+        return Attribution::Agent;
+    }
+    // The agent's child this action descends from.
+    let mut child = event.tgid;
+    let mut under_agent = false;
+    for _ in 0..MAX_ANCESTRY {
+        match parents.get(&child) {
+            Some(&next) if next == agent => {
+                under_agent = true;
+                break;
+            }
+            Some(&next) if next != 0 && next != child => child = next,
+            _ => break,
+        }
+    }
+    if !under_agent {
+        return Attribution::Unexplained;
+    }
+    match known.in_flight.at(event.ts_ns) {
+        // Nothing was running: the declarations had all ended, so this action
+        // belongs to no tool call.
+        Flight::Idle => Attribution::Unexplained,
+        Flight::Several => Attribution::Ambiguous,
+        // One untangled call: the most recent start is the one running.
+        Flight::One => {
+            let Some(call) = known
+                .declarations
+                .iter()
+                .filter(|d| d.ts_ns <= event.ts_ns)
+                .max_by_key(|d| d.ts_ns)
+            else {
+                return Attribution::Unexplained;
+            };
+            let born = known.birth.get(&child).copied().unwrap_or(0);
+            if born >= call.ts_ns {
+                Attribution::Token(call.token)
+            } else {
+                Attribution::Background
+            }
+        }
+    }
 }
 
 /// A hash of the arguments, never the arguments.
@@ -596,7 +742,7 @@ pub fn synthesise(minutes: u32) -> Trace {
 mod tests {
     use super::{from_events, synthesise, token_for};
     use crate::trace::{self, Action};
-    use aisme_ebpf_common::{EventKind, FilePayload, Outcome, RawEvent};
+    use aisme_ebpf_common::{EventKind, FilePayload, Outcome, Payload, RawEvent};
 
     /// A declaration, as `agentd` records one.
     fn declaration(tgid: u32, ppid: u32, ts_ns: u64, toolcall_id: u64) -> RawEvent {
@@ -685,6 +831,83 @@ mod tests {
     /// a process whose parent an earlier event carried must not break the
     /// chain: read as a value, it cut `cat`'s link to the shell and left both of
     /// its opens unexplained.
+    /// **A hook run through a shell still explains its tool** (`docs/22` point
+    /// 28): Claude Code runs `sh -c '<hook>'`, so the declarer's parent is the
+    /// hook shell and its grandparent the agent, and the tool's processes are
+    /// the agent's children. Both tool opens are the call's; the hook shells'
+    /// and the declarers' opens are the harness's.
+    #[test]
+    fn a_hook_run_through_a_shell_is_attributed() {
+        let events = vec![
+            open(110, 100, 9_000, "/bin/sh"),
+            declaration(111, 110, 10_000, 7),
+            open(120, 100, 12_000, "/etc/hostname"),
+            open(121, 120, 13_000, "/usr/lib/a.so"),
+            open(112, 100, 19_000, "/bin/sh"),
+            ended(113, 112, 20_000, 7),
+        ];
+        let recorded = from_events(&events);
+        let token = |path: &str| {
+            let i = events
+                .iter()
+                .position(|e| match e.payload() {
+                    Some(Payload::File(f)) => &f.path[..usize::from(f.path_len)] == path.as_bytes(),
+                    _ => false,
+                })
+                .unwrap();
+            let action_index = events[..i]
+                .iter()
+                .filter(|e| e.outcome.decode() != Ok(Outcome::Completed))
+                .count();
+            recorded.trace.entries[action_index].correlation_token
+        };
+        assert_ne!(token("/etc/hostname"), 0, "the tool's own open");
+        assert_ne!(token("/usr/lib/a.so"), 0, "the tool's child");
+        assert_eq!(recorded.harness, 2, "the two hook shells' opens");
+        assert_eq!(recorded.agent, 0);
+        assert_eq!(recorded.unattributed, 2);
+    }
+
+    /// **A child born before the call is background** (`docs/22` point 28): a
+    /// server the agent started at launch acts during a call, and its action is
+    /// counted, never attributed.
+    #[test]
+    fn a_child_born_before_the_call_is_background() {
+        let events = vec![
+            open(130, 100, 5_000, "/srv/start"),
+            declaration(101, 100, 10_000, 7),
+            open(130, 100, 15_000, "/srv/during"),
+            open(120, 100, 16_000, "/tool"),
+            ended(102, 100, 20_000, 7),
+        ];
+        let recorded = from_events(&events);
+        assert_eq!(recorded.background, 1, "the server's open during the call");
+        let tokens: Vec<u64> = recorded
+            .trace
+            .entries
+            .iter()
+            .map(|e| e.correlation_token)
+            .collect();
+        // [server before, declaration, server during, tool]
+        assert_eq!(tokens[0], 0, "before any call: unexplained");
+        assert_eq!(tokens[2], 0, "the server during the call: background");
+        assert_ne!(tokens[3], 0, "the tool born in the call");
+    }
+
+    /// **The agent's own action is the agent's** (`docs/22` point 28): an
+    /// in-process tool and the agent's housekeeping cannot be told apart.
+    #[test]
+    fn the_agents_own_open_is_counted_as_the_agent() {
+        let events = vec![
+            declaration(101, 100, 10_000, 7),
+            open(100, 1, 15_000, "/repo/src/main.rs"),
+            ended(102, 100, 20_000, 7),
+        ];
+        let recorded = from_events(&events);
+        assert_eq!(recorded.agent, 1);
+        assert_eq!(recorded.trace.entries[1].correlation_token, 0);
+    }
+
     /// **A hook's own actions are the harness's** (`docs/22` point 23): the
     /// start hook's and the end hook's opens are unattributed and counted as
     /// such, while a child of the declaring process is still the call's.

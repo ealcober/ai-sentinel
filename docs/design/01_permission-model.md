@@ -41,6 +41,8 @@ SessionScope {
 }
 ```
 
+**A scope must not cover the cgroup filesystem** if the session is to stay observed. The kernel sensor follows a session by its cgroup, and a process whose write scope covers `/sys/fs/cgroup` — `/` does — can write its own pid into its parent cgroup's `cgroup.procs` and leave the session's. Measured with `aisme run`: refused under `--scope /tmp`, accepted under `--scope /`. Landlock and seccomp follow the task, so enforcement stays; observation does not. Held open by `a_session_scoped_to_root_can_leave_its_cgroup` until `F3.OB.11` records the move and keeps membership by lineage (`docs/22` point 34).
+
 Populated from, in precedence order:
 1. **Explicit declaration** — `aisme run --scope ./project -- claude`, or a checked-in `.aisme/scope.toml`.
 2. **Detection** — inferred from the working directory, VCS root, detected toolchain, and the provider endpoint the agent actually talks to.

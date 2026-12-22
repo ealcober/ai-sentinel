@@ -203,6 +203,14 @@ fn to_trace(wal: &str, out: &str) -> ExitCode {
         "harness: {} (the hooks' own actions, inside unattributed)",
         recorded.harness
     );
+    println!(
+        "agent: {} (the agent's own actions, inside unattributed)",
+        recorded.agent
+    );
+    println!(
+        "background: {} (agent children born before the call, inside unattributed)",
+        recorded.background
+    );
     println!("ambiguous: {}", recorded.ambiguous);
     println!(
         "skipped by kind: {}",

@@ -487,7 +487,7 @@ pub(crate) const COMMANDS: &[Command] = &[
         owner: "F0.ASSET.02",
         phase: "F0",
         // Not a gate member: it writes the fixture once, from the recording
-        // ADR-11 permits, or a scratch directory under `--out` (`docs/22`
+        // ADR-14 permits (ADR-11's mechanism), or a scratch directory under `--out` (`docs/22`
         // point 3). What checks the fixture afterwards is verify-docs.
         level: None,
     },

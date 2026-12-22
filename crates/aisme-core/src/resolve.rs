@@ -28,6 +28,14 @@ pub trait PathResolver {
     /// Guessing would be worse than not knowing, because a decision made on a
     /// guessed path is a decision made on the wrong file.
     fn resolve(&mut self, buf: &mut [u8], len: usize) -> Option<usize>;
+
+    /// One line for the run summary about what resolving cost, or `None` when
+    /// this resolver has nothing to say (`docs/22` point 30). A resolver that
+    /// asks the kernel spends a syscall round trip per cache miss on the hot
+    /// loop's thread, and the summary is where that cost is seen.
+    fn report(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Resolves nothing and says so.

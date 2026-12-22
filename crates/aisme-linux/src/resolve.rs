@@ -68,6 +68,11 @@ pub struct ResolverCounts {
     /// Entries dropped to make room. An unbounded cache is a slow leak on a
     /// 50 MB budget and a silent one, so the evictions are counted.
     pub evictions: u64,
+    /// Time spent asking the kernel, over every cache miss, in nanoseconds
+    /// (`docs/22` point 30). A hit costs about 600 ns and is not timed.
+    pub miss_nanos: u64,
+    /// The longest single miss, in nanoseconds.
+    pub miss_nanos_longest: u64,
 }
 
 /// Canonical paths, with a bounded cache.
@@ -332,6 +337,18 @@ fn write_proc_fd(buf: &mut [u8; PROC_FD_MAX], fd: i32) -> usize {
 }
 
 impl PathResolver for RealpathResolver {
+    fn report(&self) -> Option<String> {
+        let c = self.counts;
+        Some(format!(
+            "run: resolver {} µs in {} kernel lookup(s), longest {} µs; {} cache hit(s), {} unresolved",
+            c.miss_nanos / 1_000,
+            c.misses + c.unresolved,
+            c.miss_nanos_longest / 1_000,
+            c.hits,
+            c.unresolved
+        ))
+    }
+
     fn resolve(&mut self, buf: &mut [u8], len: usize) -> Option<usize> {
         if len == 0 || len > buf.len() {
             return None;
@@ -356,7 +373,14 @@ impl PathResolver for RealpathResolver {
         }
 
         let mut out = [0u8; MAX_PATH];
-        let Some(vlen) = self.ask_kernel(&key[..klen], &mut out) else {
+        // Timed: a miss is a syscall round trip on the hot loop's thread, and a
+        // path the kernel's dentry cache does not hold reads metadata from disk.
+        let asked = std::time::Instant::now();
+        let answer = self.ask_kernel(&key[..klen], &mut out);
+        let spent = u64::try_from(asked.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        self.counts.miss_nanos = self.counts.miss_nanos.saturating_add(spent);
+        self.counts.miss_nanos_longest = self.counts.miss_nanos_longest.max(spent);
+        let Some(vlen) = answer else {
             self.counts.unresolved += 1;
             return None;
         };
@@ -492,6 +516,30 @@ mod tests {
         buf[..raw.len()].copy_from_slice(&raw);
         assert_eq!(r.resolve(&mut buf, raw.len()), None);
         assert_eq!(r.counts().hits, 0, "nothing refused was cached");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// Each kernel lookup is timed, so the summary can say what resolving cost
+    /// the hot loop (`docs/22` point 30).
+    #[test]
+    fn the_resolver_times_its_misses() {
+        let d = tmpdir("timed");
+        let mut r = RealpathResolver::with_capacity(8);
+        for name in ["a", "b", "c"] {
+            let path = d.join(name);
+            fs::write(&path, b"x").expect("write");
+            let raw = bytes_of(&path);
+            let mut buf = [0u8; MAX_PATH];
+            buf[..raw.len()].copy_from_slice(&raw);
+            r.resolve(&mut buf, raw.len()).expect("resolvable");
+        }
+        let c = r.counts();
+        assert_eq!(c.misses, 3);
+        assert!(c.miss_nanos > 0, "three kernel lookups took no time");
+        assert!(c.miss_nanos_longest <= c.miss_nanos);
+        assert!(r
+            .report()
+            .is_some_and(|line| line.contains("3 kernel lookup(s)")));
         let _ = fs::remove_dir_all(&d);
     }
 

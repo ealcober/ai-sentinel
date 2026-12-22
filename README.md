@@ -164,7 +164,10 @@ scope**: Claude Code replaces it by writing a temporary file in `~` and renaming
 scope over all of `$HOME` admits, so under the set above the agent's global configuration is not
 saved. **Pseudo-terminals are refused under any scope today** (`script`, `ssh -t`, Python's `pty`),
 tracked as `docs/21` point 5. **The trade-off is real:** granting `~/.claude` also lets the agent
-rewrite its own hook configuration, which the narrower scope forbids.
+rewrite its own hook configuration, which the narrower scope forbids. **A scope that covers
+`/sys/fs/cgroup`, such as `/`, lets the session leave the sensor's view**: a process can write its
+pid into its parent cgroup, and the sensor follows sessions by cgroup. A narrower scope refuses
+that write (`docs/22` point 34; the fix is `F3.OB.11`).
 
 **`--trap-openat` is not for interactive agents yet.** It puts every file open in front of the
 policy, which is what makes the deny and escalate rules work — and today it refuses **every open for

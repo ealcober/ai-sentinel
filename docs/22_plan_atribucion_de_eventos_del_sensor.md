@@ -1697,7 +1697,29 @@ something is missing when nothing is.
 
 ## Point 28 — The recorder misses Claude Code's hook topology
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented.** In `crates/aisme-agentsim/src/record.rs`:
+- `agent_of`, `births`, the `Known` context, and `attribute` with the ancestor-own rule first and
+  then the agent rule;
+- `Attribution::Agent` and `Attribution::Background`;
+- `Recorded::agent` and `Recorded::background`, and the harness extended to the hook shells;
+- the `agent:` and `background:` lines in `--to-trace`.
+
+`Declaration::ppid` and its comment are removed: only the sibling rule read it, and its comment
+described that rule.
+
+Measured:
+- `cargo test -p aisme-agentsim`: 34 passed. The 31 existing tests keep their verdicts, and the
+  three new ones pass (`a_hook_run_through_a_shell_is_attributed`,
+  `a_child_born_before_the_call_is_background`, `the_agents_own_open_is_counted_as_the_agent`).
+- **Acceptance, offline on `discarded-4`:** `attributed` **10 858** (predicted 10 858 ± 5 %),
+  `ambiguous` 1 001, `harness` 432, `agent` 8 135, `background` 0. This is ADR-14's condition 2.
+
+*Corrected during implementation:* step 5 says `docs/20` point 9's prediction "becomes" a new
+sentence. A prediction written before measuring is evidence, so it stays as written, and what was
+measured follows it. The plan's `F0.ASSET.02` row and the protocol paragraph on the declaring
+process's parent describe the agent rule.
 
 **Emerged from attempt 4.** The chain is reconstructed from attempt 4's own WAL (`tgid → ppid`):
 
@@ -1798,7 +1820,30 @@ All 72 declarations share the same grandparent: `claude`, 917273.
 
 ## Point 29 — The guest scenario reproduces Claude Code's topology and its bursts
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented, host half.** `tests/scenarios/f0_asset02_attribution.sh` writes the agent as a
+script, `agent.sh`, with:
+- the background child first;
+- each hook through `sh -c` reading its payload from a file (`pre.json`, `post.json`), so the
+  JSON's own quotes cannot break the shell;
+- the tool as a direct child, which writes `tool.pid` and then bursts through
+  `find /usr/lib … | head -z -n 20000 | xargs -0 -n 200 cat`;
+- the agent's own `read _ < /etc/hostname`.
+
+The verdict adds `background ≥ 1`, `agent ≥ 1` and `dropped == 0`, printed as `shapes:`.
+
+*Corrected during implementation:* *expected* is no longer "every open in the window less the end
+hook's". It is every open in the window whose WAL lineage reaches `tool.pid`. That is ground truth
+from the scenario's own process tree, not the recorder's rule, so the check cannot agree with the
+code by construction.
+
+Dry run on the host without the sensor: the declarations arrive through `sh -c` (`1 tool
+call(s)`), `tool.pid` is written, the `shapes` line parses (`dropped ?` without a sensor), and the
+expected `FAIL … did not meet` follows, since nothing is sensed. The burst took about 21 s on the
+host.
+
+**Guest half pending:** `attribution: PASS` (step 7's batch).
 
 **1. Challenge.** Point 4's scenario proved a topology Claude Code does not have (point 28), and a
 load far below a real session's. Attempt 4's densest millisecond held 225 opens, and an MCP server
@@ -1848,7 +1893,31 @@ point 4 keeps runs 1–6 as they ran.
 
 ## Point 30 — The kernel drops events when a tick runs long
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented, host half.**
+- `AISME_EVENTS` is 4 MiB, with its arithmetic in the doc comment.
+- `ResolverCounts::miss_nanos` and `miss_nanos_longest`, timed around `ask_kernel`.
+- The `run: resolver` line in `finish`.
+- The `rec.sh stop` and scenario greps.
+- The plan's *Transport* row, and the CHANGELOG.
+
+Measured:
+- `cargo test -p aisme-linux resolver_times`: 1 passed.
+- `build-ebpf`, `verify-budgets` and `test-skeleton`: PASS.
+- A 30-tick run prints `run: resolver 0 µs in 0 kernel lookup(s), longest 0 µs; 0 cache hit(s),
+  0 unresolved`.
+
+*Corrected during implementation:*
+- `finish` cannot take the resolver's counts, because the loop owns the resolver as `Box<dyn
+  PathResolver>`. `PathResolver` (L1, not a frozen trait, as its module says) gains a provided
+  `fn report(&self) -> Option<String> { None }`. `RealpathResolver` implements it, and `finish`
+  takes `&dyn PathResolver`. The null and test resolvers are unchanged.
+- The extra argument pushed `run_slice` past clippy's 100 lines (105). The control socket's
+  thread start moved into `spawn_control_plane`, a unit with its own job, and its comments moved
+  with it.
+
+**Guest half pending:** point 29's burst with `sensor: 0 event(s) dropped`.
 
 **1. Challenge.** Measured in attempt 4:
 - the longest tick was **39 254 µs** with a full 512-event batch;
@@ -1910,7 +1979,24 @@ reserve/commit, 4 MiB". CHANGELOG *Fixed*.
 
 ## Point 31 — One further recording, under an amendment to ADR-11
 
-**Estado:** BLOQUEO
+**Estado:** IMPLEMENTADO
+
+**Decided 2026-12-22 by the owner:** one further recording, on the three conditions below.
+**Implemented on a corrected premise.** Step 3 below calls for a second *Amendment* to ADR-11. But
+ADR-11's own amendment says *"If the final recording fails, the next attempt needs this ADR
+superseded"*. Amending it again would break the ADR's own rule, so the decision is
+`docs/adr/14_one-further-recording-after-attempt-4.md`, which supersedes ADR-11 for this one
+recording and keeps its mechanism. That is the pattern ADR-11 followed for ADR-10. It sets out:
+- attempt 4's two causes, with figures;
+- the three conditions;
+- the unchanged tripwire;
+- "no attempt 6";
+- the cgroup risk (point 34).
+
+ADR-11's status line names ADR-14. The documents that name the recording's authority name ADR-14
+beside ADR-11, for the mechanism: `tools/reference-recording/README.md`, `rec.sh`'s header and its
+`session` refusal, `tools/sensor-preconditions/README.md`, and `seal-trace`'s comment in
+`xtask/src/annex_h.rs`. `verify-docs`: PASS.
 
 **1. Challenge.** ADR-11 permits one host recording under `--scope /`. Its amendment of 2026-12-22
 makes the recording conditional on a guest `attribution: PASS`. Attempt 4 met that condition and
@@ -1931,8 +2017,8 @@ The alternatives are worse:
 - **Recording in a guest** is impossible: a guest cannot host a real Claude Code session
   (`docs/10`, step 6).
 
-**2. Verification.** **BLOQUEO:** the owner's decision. It is an exception to `I-12`, and only the
-owner grants those. Everything the amendment needs is prepared:
+**2. Verification.** ~~**BLOQUEO:** the owner's decision.~~ Granted 2026-12-22. It is an
+exception to `I-12`, and only the owner grants those. Everything the amendment needs is prepared:
 - the conditions above;
 - attempt 4's record (point 11);
 - `discarded-4` kept for condition 2.
@@ -1953,7 +2039,17 @@ numbering.
 
 ## Point 32 — The recording tool names a superseded ADR and hides its own lines
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented.**
+- `start` refuses a non-empty `wal` naming ADR-14, and prints the command that moves the attempt
+  into the next free `discarded-N`.
+- `session`'s refusal names ADR-14 (done with point 31).
+- `stop`'s grep shows `run: longest` and `run: resolver` (done with point 30).
+- The tool's README *Phases* row.
+
+**Acceptance, as written:** `bash -n` passes. A scratch `REC` holding a non-empty `wal` and a
+`discarded-1` gets the refusal with the `discarded-2` command and exit 1, before any `sudo`.
 
 **1. Challenge.** `tools/reference-recording/rec.sh` `start` refuses an existing WAL with
 `ADR-10 permits one` (`rec.sh:70`). ADR-10 is superseded by ADR-11. Two more gaps:
@@ -1982,7 +2078,10 @@ recording and says how to move it aside.
 
 ## Point 33 — The three-program object on the oldest kernel F2 supports
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Nothing to implement**: step 3 is "no code". **Guest half pending:** the owner's `vm probe
+debian-11` and `--load-sensor` on debian-11, after point 30's ring change (step 7's batch).
 
 **1. Challenge.** Point 17's acceptance step 4 aimed `--load-sensor` at 5.4, which refuses the ring
 buffer before any program is judged. The check it meant is the oldest kernel F2 supports in the VM
@@ -2005,7 +2104,22 @@ rows `MATCHES`, and `cargo xtask vm run debian-11 --with-dist -- "/usr/lib/aisme
 
 ## Point 34 — A session whose scope covers the cgroup filesystem can leave its cgroup
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented.** In `crates/aisme-cli/tests/session.rs`:
+- the `leaves_its_cgroup` helper;
+- `a_session_scoped_to_root_can_leave_its_cgroup`, the gap held open;
+- `a_narrow_scope_cannot_leave_its_cgroup`.
+
+Also: the paragraph in `docs/design/01_permission-model.md` §3; the README sentence; the plan's
+F3 row `F3.OB.11`, placed after `F3.OB.10`. The inserted row moved one anchored citation, in
+`docs/09`, from 1782 to 1783, which `verify-docs` flagged and the move fixed.
+
+`cargo test -p aisme-cli --test session leave_its_cgroup`: 2 passed. `release` removes both
+sessions' cgroups. `verify-docs`: PASS.
+
+*Corrected during implementation:* step 1's companion test was named so that the acceptance's
+filter missed it. It is `a_narrow_scope_cannot_leave_its_cgroup`, which matches.
 
 **Measured on the host, 2026-12-22**, with `aisme run`. A session process wrote its own pid into
 its parent cgroup's `cgroup.procs`:
@@ -2057,7 +2171,16 @@ reports 2 passed, and `cargo xtask verify-docs` PASS.
 
 ## Point 35 — `docs/21`'s states lag what was done, and its blocker is measured
 
-**Estado:** AMPLIADO
+**Estado:** BLOQUEO
+
+**Done in this run:**
+- `docs/21` point 4 is `AMPLIADO`, with the measurement (in the ampliación run).
+- Points 1 and 2 are `IMPLEMENTADO`, with their evidence: ADR-11, and `SCOPES=(--scope /)` in
+  `rec.sh`.
+
+**BLOQUEO:** points 3–7 of `docs/21` are that document's own plan. Implementing them is a separate
+execution, `/challenge-implementar docs/21`: one commit per run, per the working rules. This point
+closes when that run leaves no `docs/21` point `AMPLIADO`.
 
 **1. Challenge.** Verified in `docs/21_challenge_ampliacion_scopes_de_la_grabacion.md`:
 - **Points 1 and 2 (`AMPLIADO`) were executed** by ADR-11 and `rec.sh`'s `--scope /`.

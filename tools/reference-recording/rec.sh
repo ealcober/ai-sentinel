@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The F0.ASSET.02 reference recording, docs/20 point 9, under ADR-11 (one re-record, --scope /).
+# The F0.ASSET.02 reference recording, docs/20 point 9: ADR-11's mechanism (--scope /, the smoke
+# run), and the one further recording ADR-14 permits on three conditions (docs/22 point 31).
 # Run as the USER, one phase at a time:
 #
 #   bash rec.sh pin            build at HEAD and copy the binaries aside, hashed
@@ -67,7 +68,13 @@ smoke)
   ;;
 start)
   [ -x "$BIN/aisme" ] || die "run pin first"
-  [ -d "$REC/wal" ] && [ -n "$(ls -A "$REC/wal" 2>/dev/null)" ] && die "$REC/wal already holds a recording; ADR-10 permits one"
+  # An earlier attempt is moved aside, never overwritten: attempts 1-4 are kept as
+  # discarded-N on this machine (docs/22 points 11 and 32).
+  if [ -d "$REC/wal" ] && [ -n "$(ls -A "$REC/wal" 2>/dev/null)" ]; then
+    N=1; while [ -e "$REC/discarded-$N" ]; do N=$((N + 1)); done
+    die "$REC/wal already holds a recording, and ADR-14 permits one more. Move it aside first:
+  mkdir \"$REC/discarded-$N\" && mv \"$REC\"/{wal,wal.txt,agentd.log,started,stopped,settings.before.json} \"$REC/discarded-$N/\" 2>/dev/null; rm -f \"$REC/a.sock\""
+  fi
   [ -f "$SETTINGS" ] || die "$SETTINGS not found"
   jq -e '.hooks' "$SETTINGS" >/dev/null && die "$SETTINGS already has hooks; merge by hand rather than overwrite"
   cp "$SETTINGS" "$REC/settings.before.json"
@@ -99,7 +106,7 @@ session)
   # wallclock_seconds is the session's, not the daemon's (docs/21 point 7).
   [ -f "$REC/daemon-up" ] || die "run start first"
   grep -q '^ipc: serving' "$REC/agentd.log" && pgrep -f "$REC/a.sock" >/dev/null || die "the daemon is not serving: run start again"
-  [ -f "$REC/started" ] && die "a session was already recorded; ADR-11 permits one"
+  [ -f "$REC/started" ] && die "a session was already recorded; ADR-14 permits one"
   cd "$REPO" || die "no repo"
   date +%s > "$REC/started"
   if [ -n "${SESSION_CMD:-}" ]; then
@@ -121,7 +128,7 @@ stop)
   fi
   # The daemon's own summary lines, by name: a fixed `tail` loses the `drained`
   # line whenever the summary grows (docs/22 point 25).
-  grep -E '^(run: (stopped|final drain|[0-9]+ event)|sensor: )' "$REC/agentd.log"
+  grep -E '^(run: (stopped|final drain|[0-9]+ event|longest|resolver)|sensor: )' "$REC/agentd.log"
   # Events the kernel could not deliver never reach the WAL, so nothing below
   # can count them: only the daemon's line can (docs/22 point 25).
   DROPPED=$(sed -n 's/^sensor: \([0-9]*\) event(s) dropped in the kernel.*/\1/p' "$REC/agentd.log")

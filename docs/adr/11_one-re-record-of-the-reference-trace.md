@@ -1,6 +1,6 @@
 # ADR-11 — Permit one re-record of the reference trace, under a write scope of `/`
 
-**Status**: Accepted, amended 2026-12-22 (see *Amendment*) · **Date**: 2026-12-22
+**Status**: Accepted, amended 2026-12-22 (see *Amendment*); **superseded by ADR-14** for one further recording (attempt 5) · **Date**: 2026-12-22
 **Raised by**: the owner, on `docs/21` points 1 and 2 · **Supersedes**: ADR-10 · **Narrows**: `I-12`
 
 ## Context

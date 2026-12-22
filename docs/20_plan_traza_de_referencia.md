@@ -268,6 +268,12 @@ nonzero only if the agent issued parallel tool calls; `unattributed` includes ev
 process's own loader opens; there are zero inferred denials if point 5 chose (a) correctly.
 **A result of 0 attributed means point 4 is not solved**, not that the join is wrong.
 
+**Measured, attempt 4** (`docs/22` point 11): the majority claim does not hold for a real session.
+Of 48 778 opens, the corrected join (`docs/22` point 28) attributes 10 858 and marks 1 001
+ambiguous. The rest is unattributed by rule: the MCP servers Claude Code starts at launch (one `npx`
+process alone opened 18 971 files), the agent's own in-process tools and housekeeping (8 135), and
+the hooks and their shells (432).
+
 ## Point 10 — Closing
 
 **Estado:** PENDIENTE

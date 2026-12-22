@@ -35,7 +35,10 @@ Sum: 97 + 14 + 6 + 2 + 24 + 2 = **145**.
 
 ## Point 1 — ADR-10 permits one recording, and the attempt was it
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented** by `docs/adr/11_one-re-record-of-the-reference-trace.md`, which supersedes ADR-10 for
+one re-record. ADR-14 supersedes it in turn for attempt 5 (`docs/22` point 31).
 
 **Decided 2026-12-22 by the owner:** (a). ADR-11 supersedes ADR-10 for one re-record. The loaded daemon was stopped the same day: `0 event(s) drained`.
 
@@ -87,7 +90,11 @@ commit; ADR-10 says it needs superseding first. Open: the owner's (a) or (b).
 
 ## Point 2 — The recording's scope set
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented** in `tools/reference-recording/rec.sh`: `SCOPES=(--scope /)`, with the smoke run
+(`rec.sh smoke`) before any load. Attempt 4 ran under it and printed `SMOKE PASS` (`docs/22`
+point 11).
 
 **Decided 2026-12-22 by the owner:** set A, `--scope /` (ADR-11, Decision 2). The smoke run below precedes the re-record (ADR-11, Decision 3).
 

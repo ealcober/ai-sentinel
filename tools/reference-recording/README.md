@@ -6,7 +6,9 @@ this repository, observed by the kernel sensor and the intent hook, then sealed 
 
 **It loads a BPF program on the host.** That is an exception to `I-12` (no kernel-touching test
 runs on a host OS), and the exception is narrow, dated and written down in
-[ADR-11](../../docs/adr/11_one-re-record-of-the-reference-trace.md). Read that ADR before running
+[ADR-11](../../docs/adr/11_one-re-record-of-the-reference-trace.md), and the one further recording that
+[ADR-14](../../docs/adr/14_one-further-recording-after-attempt-4.md) permits on three conditions. Read
+both before running
 anything here. The script is the mechanism, and the ADR decides whether it may run.
 
 ## Phases
@@ -17,7 +19,7 @@ Run as your own user, one phase at a time:
 |---|---|---|
 | `pin` | Builds at `HEAD` and copies `aisme`, `aisme-agentd` and `aisme-forensicd` aside, with their sha256. Refuses uncommitted source and a `HEAD` that is not on `origin`, so the manifest's `repository_commit` is true | none |
 | `smoke` | No sensor. Proves the write scope with three writes that a narrow scope refuses (a pseudo-terminal, a thread name, a temp-and-rename in `$HOME`), and a control run under the narrow set that must refuse all three | none |
-| `start` | Installs the intent hook in `~/.claude/settings.json` (backup kept), and starts `aisme-agentd --run --sensor` as your uid with ambient `CAP_BPF`, `CAP_PERFMON` and `CAP_DAC_READ_SEARCH`. It waits for the daemon's own `ipc: serving` line, never for the socket file, which an earlier daemon may have left behind | `sudo` once |
+| `start` | Refuses an earlier recording still in place and prints the command that moves it aside as `discarded-N`. Then installs the intent hook in `~/.claude/settings.json` (backup kept), and starts `aisme-agentd --run --sensor` as your uid with ambient `CAP_BPF`, `CAP_PERFMON` and `CAP_DAC_READ_SEARCH`. It waits for the daemon's own `ipc: serving` line, never for the socket file, which an earlier daemon may have left behind | `sudo` once |
 | `session` | `aisme run --scope / -- claude` in the repository, with `started` and `stopped` stamped around it, so `wallclock_seconds` is the session's | none |
 | `stop` | Stops the daemon, removes the hook (the settings file returns to its backup), and summarises the WAL from a copy, since `aisme-forensicd --tail` advances a cursor | none |
 | `seal [model]` | `cargo xtask seal-trace` with the pinned commit, the agent's version and the session's wall-clock time. It refuses a trace with nothing attributed. `seal-trace --out <dir>` seals into a scratch directory instead of the fixture, which is what a dry run uses | none |

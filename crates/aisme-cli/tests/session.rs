@@ -248,6 +248,66 @@ fn the_supervised_commands_stdout_is_untouched() {
 /// Parsed rather than matched as text, because `"10 delivered"` **contains**
 /// `"0 delivered"` — a substring check on this line reports a busy session as
 /// an empty one, and it did.
+/// Run a session that writes its own pid into its parent cgroup's
+/// `cgroup.procs`, and say whether it left.
+fn leaves_its_cgroup(scope: &std::path::Path) -> (bool, String) {
+    let out = aisme()
+        .env_remove("AISME_AGENTD_SOCKET")
+        .args(["run", "--scope"])
+        .arg(scope)
+        .args([
+            "--",
+            "sh",
+            "-c",
+            "up=$(dirname \"$(cut -d: -f3 /proc/self/cgroup)\"); \
+             if echo $$ > \"/sys/fs/cgroup$up/cgroup.procs\" 2>/dev/null; then echo MOVED; else echo REFUSED; fi",
+        ])
+        .output()
+        .expect("aisme run");
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    release(&stderr);
+    (
+        String::from_utf8_lossy(&out.stdout).contains("MOVED"),
+        stderr,
+    )
+}
+
+/// **A known gap, held open by a test** (`docs/22` point 34): a session whose
+/// write scope covers `/sys/fs/cgroup` — `/` does, and the reference recording
+/// uses it — can write its own pid into its parent cgroup and leave the session
+/// cgroup, and with it the sensor's view, which selects events by cgroup.
+/// Landlock and seccomp follow the task, so enforcement stays. The fix is F3's
+/// (`F3.OB.11`: record the move and keep membership by lineage); the day it
+/// lands, this test fails and somebody has to read why it was here.
+#[test]
+fn a_session_scoped_to_root_can_leave_its_cgroup() {
+    if !delegation_available() {
+        eprintln!("SKIP: this host does not delegate a cgroup subtree to us");
+        return;
+    }
+    let (moved, stderr) = leaves_its_cgroup(std::path::Path::new("/"));
+    assert!(moved, "the gap closed: update docs/22 point 34 — {stderr}");
+}
+
+/// The same write under a narrow scope is refused by Landlock: a session whose
+/// scope does not cover `/sys/fs/cgroup` stays in its cgroup (`docs/22`
+/// point 34).
+#[test]
+fn a_narrow_scope_cannot_leave_its_cgroup() {
+    if !delegation_available() {
+        eprintln!("SKIP: this host does not delegate a cgroup subtree to us");
+        return;
+    }
+    let scope = std::env::temp_dir().join(format!("aisme-cgleave-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&scope);
+    let (moved, stderr) = leaves_its_cgroup(&scope);
+    let _ = std::fs::remove_dir_all(&scope);
+    assert!(
+        !moved,
+        "a narrow scope let the session leave its cgroup — {stderr}"
+    );
+}
+
 fn delivered(summary: &str) -> u64 {
     summary
         .split_whitespace()

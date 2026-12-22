@@ -283,43 +283,7 @@ fn run_slice(dir: &std::path::Path, rest: &[String]) -> std::io::Result<()> {
     // The socket runs on its own thread; the loop never blocks on it, and a
     // declaration crosses by channel rather than by sharing the engine.
     if let Some(path) = socket {
-        let owner = ipc::Peer::from_current_uid();
-        // `ipc: serving` is printed by the serving thread once it has bound.
-        // What the daemon answers a supervisor with: the compiled policy, and
-        // the facts each session declared about itself. The **supervisor is the
-        // session's own parent** now — only an ancestor may read a held open's
-        // path argument without a capability — so the daemon decides and the
-        // session enforces (`docs/11` point 1, `docs/12`).
-        let supervision = std::sync::Arc::new(ipc::Supervision::new(policy.clone()));
-        supervision.observing(declared.clone());
-        if let Some(sessions) = &session_sensor {
-            supervision.sensing(sessions.clone());
-        }
-        std::thread::spawn(move || {
-            if let Err(e) = ipc::serve_feeding_sharing(
-                std::path::Path::new(&path),
-                owner.uid,
-                declared,
-                &generation,
-                &supervision,
-                move |session| {
-                    // One thread per session and never the hot loop, for the
-                    // one thing the daemon still owns about a session's life:
-                    // `exec` has no after, so the process that created the
-                    // cgroup is the supervised command by the time it could
-                    // clean up (`docs/10` point 2).
-                    let id = session.session_id;
-                    let cgroup = session.cgroup;
-                    let sensor = session_sensor.clone();
-                    std::thread::spawn(move || {
-                        platform::release_when_empty(id, cgroup.as_deref(), sensor.as_deref());
-                    });
-                },
-                || false,
-            ) {
-                eprintln!("ipc: {e}");
-            }
-        });
+        spawn_control_plane(path, policy.clone(), declared, generation, session_sensor);
     }
 
     // Ready means ready: the sensors are attached, the engine is running and the
@@ -381,8 +345,62 @@ fn run_slice(dir: &std::path::Path, rest: &[String]) -> std::io::Result<()> {
         println!("run: stopped by signal after {tick} tick(s)");
         final_drain(&mut engine, resolver.as_mut(), budget, tick, &mut totals)?;
     }
-    finish(&totals, longest, parents.as_deref(), own_socket.as_deref());
+    finish(
+        &totals,
+        longest,
+        resolver.as_ref(),
+        parents.as_deref(),
+        own_socket.as_deref(),
+    );
     Ok(())
+}
+
+/// Serve the control socket at `path` on its own thread (`F2.WS.03`,
+/// `F2.WS.08`): declarations into the engine, registrations into supervision.
+fn spawn_control_plane(
+    path: String,
+    policy: Option<std::sync::Arc<ipc::PolicySource>>,
+    declared: declare::Declared,
+    generation: ipc::GenerationCell,
+    session_sensor: Option<std::sync::Arc<platform::SessionSensor>>,
+) {
+    let owner = ipc::Peer::from_current_uid();
+    // `ipc: serving` is printed by the serving thread once it has bound.
+    // What the daemon answers a supervisor with: the compiled policy, and
+    // the facts each session declared about itself. The **supervisor is the
+    // session's own parent** now — only an ancestor may read a held open's
+    // path argument without a capability — so the daemon decides and the
+    // session enforces (`docs/11` point 1, `docs/12`).
+    let supervision = std::sync::Arc::new(ipc::Supervision::new(policy));
+    supervision.observing(declared.clone());
+    if let Some(sessions) = &session_sensor {
+        supervision.sensing(sessions.clone());
+    }
+    std::thread::spawn(move || {
+        if let Err(e) = ipc::serve_feeding_sharing(
+            std::path::Path::new(&path),
+            owner.uid,
+            declared,
+            &generation,
+            &supervision,
+            move |session| {
+                // One thread per session and never the hot loop, for the
+                // one thing the daemon still owns about a session's life:
+                // `exec` has no after, so the process that created the
+                // cgroup is the supervised command by the time it could
+                // clean up (`docs/10` point 2).
+                let id = session.session_id;
+                let cgroup = session.cgroup;
+                let sensor = session_sensor.clone();
+                std::thread::spawn(move || {
+                    platform::release_when_empty(id, cgroup.as_deref(), sensor.as_deref());
+                });
+            },
+            || false,
+        ) {
+            eprintln!("ipc: {e}");
+        }
+    });
 }
 
 /// Open the run's WAL: the sink, its first segment's path, and the generation
@@ -490,6 +508,7 @@ fn final_drain(
 fn finish(
     totals: &aisme_core::engine::TickReport,
     longest: (std::time::Duration, u64, usize),
+    resolver: &dyn aisme_core::resolve::PathResolver,
     parents: Option<&platform::SessionSensor>,
     own_socket: Option<&str>,
 ) {
@@ -503,6 +522,11 @@ fn finish(
         longest.1,
         longest.2
     );
+    // What resolving cost the loop: a slow tick with many lookups points at the
+    // resolver, one with few at something else (`docs/22` point 30).
+    if let Some(line) = resolver.report() {
+        println!("{line}");
+    }
     if let Some(line) = parents.and_then(platform::SessionSensor::parents_report) {
         println!("{line}");
     }

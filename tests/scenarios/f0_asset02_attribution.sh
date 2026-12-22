@@ -26,9 +26,12 @@
 # a few dozen opens; the tool's opens fall inside the declared call and are
 # attributed; the kernel supplies every in-session parent (task_newtask,
 # docs/22 point 17) and /proc only the supervisor's, so none is left without.
-# PASS needs every open between the two declarations, less the end hook's own,
-# attributed, and nothing more (docs/22 point 23): fewer means point 1 or 2 does
-# not hold in a guest, more means a hook's own action was misattributed.
+# PASS needs exactly the tool's opens attributed — the tool's subtree, by the pid
+# it writes — and nothing more (docs/22 points 23, 28, 29); the background
+# server and the agent's own open counted and not attributed; and no event
+# dropped in the kernel despite the burst (point 30). Predicted for this
+# topology: attributed equals the tool's opens (about 20 000, the burst);
+# background 1; agent 1 or more; dropped 0.
 
 B=${AISME_ROOT:-/usr/lib/aisme}
 W=/var/lib/aisme-attribution
@@ -76,13 +79,27 @@ except OSError as e:
     print("probe: failed:", e)
 PY
 
+# The agent, shaped like Claude Code (docs/22 point 29), from attempt 4's own
+# process tree: hooks run through `sh -c`, so a declarer's parent is a hook shell
+# and its grandparent the agent; the tool is the agent's direct child; a server
+# started before the call (an MCP server, at launch) acts during it; the agent
+# opens a file itself (an in-process tool); and the tool bursts ~20 000 opens,
+# which an 819-event ring behind a slow tick cannot hold. The payloads are files,
+# so no quoting can break them. The tool writes its own pid: what it opened is
+# then known from the WAL's lineage, independently of the recorder's rule.
+printf '%s\n' "$PRE" > "$W/pre.json"
+printf '%s\n' "$POST" > "$W/post.json"
+cat > "$W/agent.sh" <<AGENT
+sh -c 'sleep 0.5; cat /etc/os-release > /dev/null' &
+sh -c '"$B/aisme" declare < "$W/pre.json"'
+sh -c 'echo \$\$ > "$W/tool.pid"; cat /etc/hostname > /dev/null; find /usr/lib -xdev -type f -name "*.so*" -print0 2>/dev/null | head -z -n 20000 | xargs -0 -n 200 cat > /dev/null 2>&1; true'
+read _ < /etc/hostname
+sh -c '"$B/aisme" declare < "$W/post.json"'
+wait
+python3 -I "$W/probe.py" "\$AISME_AGENTD_SOCKET"
+AGENT
 session() {
-  AISME_AGENTD_SOCKET="$1" "$B/aisme" run --scope / -- sh -c "
-    echo '$PRE' | \"$B/aisme\" declare
-    sh -c 'cat /etc/hostname > /dev/null; true'
-    echo '$POST' | \"$B/aisme\" declare
-    python3 -I \"$W/probe.py\" \"$1\"
-  "
+  AISME_AGENTD_SOCKET="$1" "$B/aisme" run --scope / -- sh "$W/agent.sh"
 }
 session "$W/a.sock" > "$W/run.log" 2>&1
 sed 's/^/  run: /' "$W/run.log"
@@ -94,7 +111,7 @@ kill -TERM $D; wait $D
 grep -E '^sensor: .* (parent|dropped|drop count)' "$W/agentd.log" | sed 's/^/  /'
 # How many ticks a second ran and the longest one: a stalled loop drains late,
 # and a late drain asks /proc about processes that have exited (docs/22 point 17).
-grep -E '^run: (stopped|longest|final drain)' "$W/agentd.log" | sed 's/^/  /'
+grep -E '^run: (stopped|longest|final drain|resolver)' "$W/agentd.log" | sed 's/^/  /'
 
 "$B/aisme-agentsim" --to-trace "$W/wal" "$W/trace.txt" > "$W/trace.log" 2>&1
 sed 's/^/  trace: /' "$W/trace.log"
@@ -126,12 +143,25 @@ echo "  paths: $(grep -cE 'kind=FileOpen path=( |$)' "$W/wal.txt") empty"
 # 2026-12-22 the guest printed PASS with `attributed: 1` while these were 34 and
 # none of them was attributed — the one that counted was a hook's. A check that
 # any single action joins is the check that passes measuring nothing.
-EXPECTED=$(awk '
-  / kind=ToolCall/ { for (i = 1; i <= NF; i++) { split($i, kv, "="); f[kv[1]] = kv[2] }
-                     if ($0 ~ /outcome=/) { end = f["ts"]; hook = f["tgid"] } else { start = f["ts"] } }
-  / kind=FileOpen/ { n++; for (i = 1; i <= NF; i++) { split($i, kv, "="); if (kv[1] == "ts") ts[n] = kv[2]; if (kv[1] == "tgid") tg[n] = kv[2] } }
-  END { c = 0; for (i = 1; i <= n; i++) if (start != "" && end != "" && ts[i] > start && ts[i] < end && tg[i] != hook) c++; print c }
+EXPECTED=$(awk -v tool="$(cat "$W/tool.pid" 2>/dev/null)" '
+  { delete f; for (i = 1; i <= NF; i++) { split($i, kv, "="); f[kv[1]] = kv[2] }
+    if (f["tgid"] != "" && f["ppid"] != "" && f["ppid"] != 0 && !(f["tgid"] in up)) up[f["tgid"]] = f["ppid"] }
+  / kind=ToolCall/ { if ($0 ~ /outcome=/) end = f["ts"]; else start = f["ts"] }
+  / kind=FileOpen/ { n++; ts[n] = f["ts"]; tg[n] = f["tgid"] }
+  END {
+    c = 0
+    for (i = 1; i <= n; i++) {
+      if (start == "" || end == "" || ts[i] <= start || ts[i] >= end) continue
+      p = tg[i]
+      for (k = 0; k < 64 && p != "" && p != 0; k++) { if (p == tool) { c++; break } p = up[p] }
+    }
+    print c
+  }
 ' "$W/wal.txt")
+BACKGROUND=$(sed -n 's/^background: \([0-9]*\).*/\1/p' "$W/trace.log")
+AGENT=$(sed -n 's/^agent: \([0-9]*\).*/\1/p' "$W/trace.log")
+DROPPED=$(sed -n 's/^sensor: \([0-9]*\) event(s) dropped.*/\1/p' "$W/agentd.log")
+echo "  shapes: background ${BACKGROUND:-?} · agent ${AGENT:-?} · dropped ${DROPPED:-?}"
 echo "  tool calls: $CALLS · attributed: $ATTRIBUTED of the tool's $EXPECTED open(s) · ambiguous: $AMBIGUOUS · unattributed: $UNATTRIBUTED"
 if [ "$CALLS" -lt 1 ]; then
   echo "  attribution: FAIL - no declaration reached the WAL; the hook did not run or the socket refused it"
@@ -152,7 +182,8 @@ if [ "$CALLS" -lt 1 ]; then
 # Equality, not "at least": the recorder leaves a hook's own actions
 # unattributed (docs/22 point 23), so any attributed action beyond the tool's own
 # is a misattribution.
-elif [ "$EXPECTED" -ge 1 ] && [ "$ATTRIBUTED" -eq "$EXPECTED" ]; then
+elif [ "$EXPECTED" -ge 1 ] && [ "$ATTRIBUTED" -eq "$EXPECTED" ] && [ "${DROPPED:-1}" -eq 0 ] \
+     && [ "${BACKGROUND:-0}" -ge 1 ] && [ "${AGENT:-0}" -ge 1 ]; then
   echo "  attribution: PASS"
 else
   echo "  attribution: FAIL - declarations and sensed actions did not meet; the WAL is above"

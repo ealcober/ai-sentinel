@@ -237,8 +237,17 @@ pub fn restrict_writes_to(writable: &[std::path::PathBuf]) -> Result<u8> {
     // it; wrapping it here is what closes it on every path out of this function.
     let ruleset: OwnedFd = unsafe { OwnedFd::from_raw_fd(ruleset) };
 
+    // A scope may be a single file (`~/.claude.json`), and a file takes only
+    // the file rights — the full set is `EINVAL`, for the reason `file_access`
+    // records. It grants writing that file in place, not replacing it: a
+    // rename over it needs `MAKE_REG` in its directory, which stays denied.
     for path in writable {
-        add_path_beneath(ruleset.as_raw_fd(), path, support.write_access)?;
+        let access = if path.is_dir() {
+            support.write_access
+        } else {
+            file_access(support.abi)
+        };
+        add_path_beneath(ruleset.as_raw_fd(), path, access)?;
     }
     for device in NON_STORAGE_DEVICES {
         let path = std::path::Path::new(device);
@@ -451,6 +460,42 @@ mod tests {
         assert!(!outside_path.exists(), "the denied write landed anyway");
         let _ = std::fs::remove_dir_all(&workspace);
         let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    /// A file can be a scope: the ruleset applies, that file is writable in
+    /// place, and its sibling is still denied. Regression for the reference
+    /// recording's first smoke run, where `--scope ~/.claude.json` made every
+    /// session fail to start with `EINVAL`.
+    #[test]
+    fn a_single_file_is_a_scope_and_its_sibling_is_still_denied() {
+        if !probe().available() {
+            return;
+        }
+        let dir = scratch("file-scope");
+        let file = dir.join("allowed.json");
+        let sibling = dir.join("refused");
+        std::fs::write(&file, b"{}").unwrap();
+
+        let code = in_child(|| {
+            if restrict_writes_to(std::slice::from_ref(&file)).is_err() {
+                return 10;
+            }
+            if std::fs::write(&file, b"{\"x\":1}").is_err() {
+                return 11;
+            }
+            match std::fs::write(&sibling, b"out") {
+                Ok(()) => 12,
+                Err(e) if e.raw_os_error() == Some(libc::EACCES) => 0,
+                Err(_) => 13,
+            }
+        });
+
+        assert_eq!(
+            code, 0,
+            "10 = a file scope refused the ruleset, 11 = the file was denied, \
+             12 = the sibling was writable, 13 = wrong errno"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A domain cannot be widened from inside it — which is the property that

@@ -120,6 +120,17 @@ pub fn spawn_supervised(
     // child either `exec`s or returns an error std reports through its own pipe.
     unsafe {
         command.pre_exec(move || {
+            // std carries only the errno of a `pre_exec` error back to the
+            // parent, `EINVAL` when there is none (`sys/process/unix/unix.rs`),
+            // so the detail is written to the inherited stderr here or never
+            // seen: a file scope's refusal reached the owner as a bare
+            // "cannot exec sh: Invalid argument".
+            let fail = |detail: String| {
+                let line = format!("aisme run: {detail}\n");
+                // SAFETY: `write` on fd 2 from a buffer that outlives the call.
+                libc::write(2, line.as_ptr().cast(), line.len());
+                std::io::Error::other(detail)
+            };
             // 1. Die with the supervisor. `prctl` here takes no pointers; the
             //    enclosing `unsafe` on `pre_exec` is what covers this block.
             if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL, 0, 0, 0) != 0 {
@@ -128,16 +139,15 @@ pub fn spawn_supervised(
             // 2. The write scope. A kernel without Landlock is a named
             //    degradation the parent already reported, not a refusal here.
             if crate::landlock::probe().available() {
-                crate::landlock::restrict_writes_to(&scopes)
-                    .map_err(|e| std::io::Error::other(e.detail))?;
+                crate::landlock::restrict_writes_to(&scopes).map_err(|e| fail(e.detail))?;
             }
             // 3. The filter, and its listener to the parent. From here the
             //    child is trapped whatever happens next.
             if trap_openat {
-                let listener = crate::seccomp::install_openat_filter()
-                    .map_err(|e| std::io::Error::other(e.detail))?;
+                let listener =
+                    crate::seccomp::install_openat_filter().map_err(|e| fail(e.detail))?;
                 crate::seccomp::send_fd(theirs.as_fd(), listener.as_fd(), b"L\n")
-                    .map_err(|e| std::io::Error::other(e.detail))?;
+                    .map_err(|e| fail(e.detail))?;
             }
             Ok(())
         });

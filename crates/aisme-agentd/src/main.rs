@@ -208,7 +208,7 @@ fn asked_sensor(
         return Ok(None);
     }
     let (bpf, sessions) = platform::requested_sensor()?;
-    println!("sensor: attached (sys_enter_openat, sys_exit_openat)");
+    println!("sensor: attached (sys_enter_openat, sys_exit_openat, task_newtask)");
     sensors.push(bpf);
     Ok(Some(sessions))
 }
@@ -335,6 +335,8 @@ fn run_slice(dir: &std::path::Path, rest: &[String]) -> std::io::Result<()> {
     // flat out, burns the §2.22 CPU budget on nothing, and drains no more
     // events for having tried. An idle tick sleeps what it did not spend; a
     // busy one does not sleep at all, so throughput under load is unaffected.
+    // A stop by signal drains what is still queued, up to `FINAL_DRAIN_TICKS`,
+    // and says so when that is not enough (`docs/22` point 18).
     let budget = Duration::from_millis(1);
     let mut totals = aisme_core::engine::TickReport::default();
     // The longest tick, which tick it was and what it drained. A loop that
@@ -370,8 +372,85 @@ fn run_slice(dir: &std::path::Path, rest: &[String]) -> std::io::Result<()> {
     }
     if runtime::stop_requested() {
         println!("run: stopped by signal after {tick} tick(s)");
+        final_drain(&mut engine, resolver.as_mut(), budget, tick, &mut totals)?;
     }
     finish(&totals, longest, parents.as_deref(), own_socket.as_deref());
+    Ok(())
+}
+
+/// How many ticks a stop may spend draining what is still queued (`docs/22`
+/// point 18).
+///
+/// 64 ticks of 512 events is 32 768, forty times what the 256 KiB ring holds
+/// (819 events of `RAW_EVENT_SIZE`), so with nothing new arriving the drain ends
+/// on an empty tick and never on this bound. Reaching it means events were still
+/// arriving. Each tick can cost one WAL fsync (17 ms measured on a host, at
+/// least 37 ms in a guest, `docs/22` point 17), so the bound also keeps a stop
+/// within a few seconds, well inside systemd's 90 s default stop timeout, which
+/// `deploy/systemd/` does not override.
+const FINAL_DRAIN_TICKS: u64 = 64;
+
+/// Tick from `from` until a tick drains nothing or `limit` ticks have run.
+///
+/// Returns the summed report, the ticks run, and whether `limit` is what
+/// stopped it. The ticks are the loop's own, with the same budget and sink, so
+/// a stop drains by the one path the run already trusts.
+///
+/// # Errors
+///
+/// A sink that cannot write, as in the loop.
+fn drain_after_stop(
+    engine: &mut aisme_core::engine::Engine,
+    resolver: &mut dyn aisme_core::resolve::PathResolver,
+    budget: std::time::Duration,
+    from: u64,
+    limit: u64,
+) -> std::io::Result<(aisme_core::engine::TickReport, u64, bool)> {
+    let mut sum = aisme_core::engine::TickReport::default();
+    for ran in 0..limit {
+        let report = engine
+            .tick(resolver, budget, from + ran)
+            .map_err(|e| std::io::Error::other(e.detail))?;
+        if report.drained == 0 {
+            return Ok((sum, ran + 1, false));
+        }
+        sum.drained += report.drained;
+        sum.resolved += report.resolved;
+        sum.unresolved += report.unresolved;
+        sum.findings += report.findings;
+    }
+    Ok((sum, limit, true))
+}
+
+/// Drain what a stop left queued, say how much, and add it to the run's totals.
+///
+/// # Errors
+///
+/// A sink that cannot write.
+fn final_drain(
+    engine: &mut aisme_core::engine::Engine,
+    resolver: &mut dyn aisme_core::resolve::PathResolver,
+    budget: std::time::Duration,
+    from: u64,
+    totals: &mut aisme_core::engine::TickReport,
+) -> std::io::Result<()> {
+    let (drained, ran, bounded) =
+        drain_after_stop(engine, resolver, budget, from, FINAL_DRAIN_TICKS)?;
+    totals.drained += drained.drained;
+    totals.resolved += drained.resolved;
+    totals.unresolved += drained.unresolved;
+    totals.findings += drained.findings;
+    // Reaching the bound is not proof that anything was left: it is the one
+    // case in which nobody can say, so the line says that rather than nothing.
+    let rest = if bounded {
+        "; the bound was reached, so later events may not be recorded"
+    } else {
+        ""
+    };
+    println!(
+        "run: final drain: {} event(s) in {ran} tick(s){rest}",
+        drained.drained
+    );
     Ok(())
 }
 
@@ -741,6 +820,72 @@ mod slice_tests {
             err.contains("nowhere") && err.contains("scope"),
             "the refusal names the variable and the rule, got: {err}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A trace of `n` file opens, numbered so a replay can count them.
+    fn opens(n: u64) -> Vec<aisme_ebpf_common::RawEvent> {
+        (1..=n)
+            .map(|seq| {
+                let mut event = aisme_ebpf_common::RawEvent::ZERO;
+                event.seq = seq;
+                event.kind = EventKind::FileOpen.into();
+                event
+            })
+            .collect()
+    }
+
+    /// An engine over a `MockSensor` holding `n` opens, writing a real WAL in
+    /// `dir`, started and not yet ticked.
+    fn queued(dir: &std::path::Path, n: u64) -> (Engine, std::path::PathBuf) {
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).unwrap();
+        let sensors: Vec<Box<dyn Sensor>> =
+            vec![Box::new(aisme_core::mock::MockSensor::new(opens(n)))];
+        let sink = crate::wal::WalSink::create(dir, None).unwrap();
+        let segment = sink.current_segment();
+        let mut engine = Engine::new(sensors, Box::new(sink), DetectorSet::new(), 512);
+        engine.start(&SensorConfig::default()).unwrap();
+        (engine, segment)
+    }
+
+    /// **A stop writes what was still queued** (`docs/22` point 18): 1 500
+    /// events, three batches of 512, all reach the WAL and the drain ends on an
+    /// empty tick rather than on its bound.
+    #[test]
+    fn final_drain_empties_what_was_queued_at_stop() {
+        let dir = std::env::temp_dir().join(format!("aisme-drain-{}", std::process::id()));
+        let (mut engine, segment) = queued(&dir, 1500);
+        let mut resolver = aisme_core::resolve::NullResolver;
+        let (report, ran, bounded) =
+            crate::drain_after_stop(&mut engine, &mut resolver, Duration::ZERO, 0, 64).unwrap();
+        assert_eq!(report.drained, 1500);
+        assert_eq!(
+            ran, 4,
+            "three full batches, then the empty tick that ends it"
+        );
+        assert!(!bounded);
+
+        let bytes = std::fs::read(&segment).unwrap();
+        let mut events = Vec::new();
+        wal::replay(&bytes, wal::SEGMENT_HEADER_SIZE, &mut events).unwrap();
+        assert_eq!(events.len(), 1500, "every queued event is on disk");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **A drain that cannot finish says so** rather than reporting a complete
+    /// one: with a bound of two ticks, 1 024 of 1 500 are written and the bound
+    /// is named.
+    #[test]
+    fn final_drain_stops_at_its_bound_and_says_so() {
+        let dir = std::env::temp_dir().join(format!("aisme-drain-bound-{}", std::process::id()));
+        let (mut engine, _segment) = queued(&dir, 1500);
+        let mut resolver = aisme_core::resolve::NullResolver;
+        let (report, ran, bounded) =
+            crate::drain_after_stop(&mut engine, &mut resolver, Duration::ZERO, 0, 2).unwrap();
+        assert_eq!(report.drained, 1024);
+        assert_eq!(ran, 2);
+        assert!(bounded);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

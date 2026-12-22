@@ -723,6 +723,26 @@ if [ -r "$FMT" ]; then
 else
   echo "  openat_offset: format file unreadable (no debugfs and no tracefs)"
 fi
+# docs/22 point 17: the parent of each session process is read from
+# task:task_newtask at fixed offsets, so the same question is asked of its
+# format file, the same way: pid at 8, clone_flags at 32.
+echo "--- docs/22 point 17 task_newtask field offsets"
+TFMT=${FMT%/syscalls/sys_enter_openat/format}/task/task_newtask/format
+if [ -r "$TFMT" ]; then
+  awk -F'[:;]' -v n=0 '
+      /field:/ {
+          decl=$2; off=$4;
+          sub(/.*[ *]/, "", decl);
+          if (decl=="pid") { want=8 } else if (decl=="clone_flags") { want=32 } else { next }
+          n++;
+          gsub(/[^0-9]/, "", off);
+          print "  task_newtask_offset " decl " = " off (off+0==want ? "  MATCHES" : "  DIFFERS from " want)
+      }
+      END { if (n==0) print "  task_newtask_offset: NONE FOUND - the format file parsed to nothing" }
+  ' "$TFMT"
+else
+  echo "  task_newtask_offset: format file unreadable at $TFMT"
+fi
 "#;
 
 /// `F0.VER.19` and `F0.VER.16`, run as root inside the guest with bpftool.

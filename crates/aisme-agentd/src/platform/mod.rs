@@ -263,10 +263,10 @@ impl SessionSensor {
     pub fn parents_report(&self) -> Option<String> {
         #[cfg(target_os = "linux")]
         let report = self.1.as_ref().map(|counts| {
-            let (filled, unknown) = counts.snapshot();
+            let (kernel, filled, unknown) = counts.snapshot();
             format!(
-                "sensor: {filled} event(s) given their parent from /proc, {unknown} without one \
-                 (the process had exited before the drain)"
+                "sensor: {kernel} event(s) carried their parent from the kernel, {filled} given \
+                 theirs from /proc, {unknown} without one (the process had exited before the drain)"
             )
         });
         #[cfg(not(target_os = "linux"))]

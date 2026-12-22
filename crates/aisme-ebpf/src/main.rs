@@ -21,7 +21,7 @@ use aya_ebpf::helpers::{
     bpf_ktime_get_boot_ns, bpf_probe_read_user_str_bytes,
 };
 use aya_ebpf::macros::{map, tracepoint};
-use aya_ebpf::maps::{Array, HashMap, LpmTrie, PerCpuArray, RingBuf};
+use aya_ebpf::maps::{Array, HashMap, LpmTrie, LruHashMap, PerCpuArray, RingBuf};
 use aya_ebpf::programs::TracePointContext;
 use aisme_ebpf_common::{
     EventKind, Outcome, RawEvent, FLAG_INFERRED_FROM_EXIT, FLAG_PATH_UNRESOLVED, FLAG_TRUNCATED,
@@ -53,6 +53,25 @@ static AISME_SESSIONS: HashMap<u64, u64> = HashMap::with_max_entries(1024, 0);
 /// skipped stash counted in `AISME_DROPS`.
 #[map]
 static AISME_INFLIGHT: HashMap<u64, u64> = HashMap::with_max_entries(4096, 0);
+
+/// Each session process's parent: child tgid → parent tgid, written by
+/// `task_newtask` when the child is created and read by both open programs
+/// (`docs/22` point 17, `ADR-12`).
+///
+/// Written at creation, it cannot be lost to the child's exit the way a later
+/// `/proc` read can, and it survives reparenting: a double-forked grandchild
+/// keeps its chain through the intermediate, where `/proc` would answer 1.
+/// LRU, so a full map forgets the oldest parents and never refuses a new one.
+/// 16 384 entries against the drain's 4 096-slot cache.
+///
+/// ponytail: keyed by pid and never deleted. A reused pid created inside a
+/// session overwrites its entry; one that *joins* a session cgroup without
+/// being created in one would read a stale parent if its pid was an earlier
+/// session process's. In F2 only `aisme run` joins that way, before it forks
+/// anything. A `sched_process_exit` delete closes it, if a second joiner ever
+/// appears.
+#[map]
+static AISME_PARENTS: LruHashMap<u32, u32> = LruHashMap::with_max_entries(16384, 0);
 
 /// The event ring. 256 KiB holds 819 events of [`RAW_EVENT_SIZE`]; the loader
 /// may coerce the size, and the kernel requires a power-of-two multiple of the
@@ -121,6 +140,13 @@ const OPENAT_MODE_OFFSET: usize = 40;
 /// (4, padded to 8), then the return value. Verified in the guest against that
 /// event's own format file, like the three above.
 const OPENAT_EXIT_RET_OFFSET: usize = 16;
+/// `pid` in the `task:task_newtask` record: `common_*` (8), then `pid_t pid`.
+/// The child's, since the record describes the task being created. Verified in
+/// the guest against that event's format file by `cargo xtask vm probe`.
+const TASK_NEWTASK_PID_OFFSET: usize = 8;
+/// `clone_flags`: after `pid` (4) and `char comm[16]` comes the `u64`, aligned
+/// to 8, so 8 + 4 + 16 = 28 rounds to 32. Verified like `pid`.
+const TASK_NEWTASK_CLONE_FLAGS_OFFSET: usize = 32;
 
 /// The two errnos that mean *refused*. `ENOENT` is the common failure of
 /// `openat` — every `PATH` lookup — and is not a denial; recording it would
@@ -182,12 +208,14 @@ fn observe_openat(ctx: &TracePointContext) -> Result<(), i32> {
     event.session_id = session_id;
     event.pid = pid;
     event.tgid = tgid;
-    // `ppid` stays 0. A parent's tgid lives in `task_struct->real_parent`,
-    // which needs `bpf_get_current_task` plus CO-RE against a vmlinux BTF —
-    // neither of which F2 loads. The drain fills it from `/proc/<tgid>/stat`
-    // (`aisme-linux`'s `ParentCache`, `docs/22` point 2), and 0 means "the
-    // producer did not have it" — a process gone before the drain asked: tgid 0 is
-    // `swapper` and can never be a real parent, so the sentinel is unambiguous.
+    // The parent `task_newtask` recorded when this process was created, read
+    // without CO-RE (`task_struct->real_parent` would need a vmlinux BTF F2
+    // does not load). A process created outside a session — `aisme run`
+    // itself — reads 0 here and the drain fills it from `/proc/<tgid>/stat`
+    // (`aisme-linux`'s `ParentCache`, `docs/22` point 2). 0 means "the producer
+    // did not have it": tgid 0 is `swapper` and can never be a real parent, so
+    // the sentinel is unambiguous.
+    event.ppid = parent_of(tgid);
     event.uid = bpf_get_current_uid_gid() as u32;
     event.kind = EventKind::FileOpen.into();
     event.outcome = Outcome::Observed.into();
@@ -233,6 +261,45 @@ fn observe_openat(ctx: &TracePointContext) -> Result<(), i32> {
     }
 
     slot.submit(0);
+    Ok(())
+}
+
+/// The parent `task_newtask` recorded for `tgid`, or 0 when it saw none.
+fn parent_of(tgid: u32) -> u32 {
+    // SAFETY: a lookup in a map this program owns; the reference is copied out
+    // before anything else can touch the entry.
+    unsafe { AISME_PARENTS.get(&tgid) }.copied().unwrap_or(0)
+}
+
+/// `task:task_newtask` — a task is being created, and the current task is the
+/// one creating it (`docs/22` point 17, `ADR-12`).
+///
+/// Records the parent of each **process** created inside a session. It runs in
+/// `copy_process`, before the child can run, so the entry exists before the
+/// child's first open. Always returns 0: it observes.
+#[tracepoint]
+pub fn task_newtask(ctx: TracePointContext) -> u32 {
+    let _ = record_parent(&ctx);
+    0
+}
+
+fn record_parent(ctx: &TracePointContext) -> Result<(), i32> {
+    // The creator's cgroup, which the child inherits: not a session, no entry.
+    if session_of_current().is_none() {
+        return Ok(());
+    }
+    // SAFETY: fixed offsets inside the record the kernel handed this program,
+    // checked in the guest against `task_newtask`'s format file.
+    let clone_flags: u64 = unsafe { ctx.read_at(TASK_NEWTASK_CLONE_FLAGS_OFFSET) }?;
+    if !aisme_ebpf_common::event::is_new_process(clone_flags) {
+        return Ok(());
+    }
+    // SAFETY: as above.
+    let child: i32 = unsafe { ctx.read_at(TASK_NEWTASK_PID_OFFSET) }?;
+    let parent = (bpf_get_current_pid_tgid() >> 32) as u32;
+    if AISME_PARENTS.insert(child as u32, parent, 0).is_err() {
+        bump_drops();
+    }
     Ok(())
 }
 
@@ -296,6 +363,8 @@ fn record_denial(ctx: &TracePointContext) -> Result<(), i32> {
     event.session_id = session_id;
     event.pid = pid_tgid as u32;
     event.tgid = (pid_tgid >> 32) as u32;
+    // As in `observe_openat`.
+    event.ppid = parent_of(event.tgid);
     event.uid = bpf_get_current_uid_gid() as u32;
     event.kind = EventKind::FileOpen.into();
     event.outcome = Outcome::Denied.into();

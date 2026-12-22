@@ -46,6 +46,21 @@ pub const FLAG_PATH_UNRESOLVED: u8 = 1 << 1;
 /// decision*. They are different admissions, and an event can carry both.
 pub const FLAG_INFERRED_FROM_EXIT: u8 = 1 << 2;
 
+/// `CLONE_THREAD`, from `<linux/sched.h>`: the new task shares its creator's
+/// thread group, so it is a thread and not a process.
+pub const CLONE_THREAD: u64 = 0x0001_0000;
+
+/// Whether a `task:task_newtask` record's `clone_flags` created a **process**.
+///
+/// The sensor records a parent only for processes (`docs/22` point 17,
+/// `ADR-12`): a thread is not a node of the process tree correlation walks, and
+/// thread entries would evict process entries from the bounded parent map
+/// under a build's thread pools.
+#[must_use]
+pub const fn is_new_process(clone_flags: u64) -> bool {
+    clone_flags & CLONE_THREAD == 0
+}
+
 /// An outcome as it travels on the wire: the bare `u8`. See [`KindCode`] for
 /// why the wire carries a code rather than the enum.
 #[repr(transparent)]
@@ -314,6 +329,20 @@ const _: () = assert!(
 mod tests {
     use super::*;
     use crate::kind::{EventKind, Range};
+
+    /// `fork` and a plain `clone` create a process; a thread does not.
+    #[test]
+    fn only_a_new_process_is_recorded_as_a_child() {
+        const CLONE_VM: u64 = 0x100;
+        const CLONE_SIGHAND: u64 = 0x800;
+        const SIGCHLD: u64 = 0x11;
+        assert!(is_new_process(SIGCHLD), "fork");
+        assert!(is_new_process(0));
+        assert!(
+            !is_new_process(CLONE_THREAD | CLONE_VM | CLONE_SIGHAND),
+            "a thread"
+        );
+    }
 
     #[test]
     fn the_zero_event_is_not_an_event() {

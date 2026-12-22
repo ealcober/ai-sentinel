@@ -570,7 +570,22 @@ WAL is tailed once, because `--tail --once` advances its cursor.
 
 ## Point 17 — The WAL's fsync runs in the hot loop, so the drain lags
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented, host half.** The steps below, as written: `CLONE_THREAD` and `is_new_process` in
+`aisme-ebpf-common`; `AISME_PARENTS`, `task_newtask` and `parent_of` in `aisme-ebpf`; three programs,
+`ParentCounts::kernel` and `ParentCache::fill` in `aisme-linux`; the three-source summary line; the
+attach line; the `task_newtask` block in `vm probe`; `ADR-12`; the plan's scope table and `F2.WS.02`
+row; README; CHANGELOG. Measured:
+- `cargo test -p aisme-ebpf-common new_process`: 1 passed.
+- `cargo test -p aisme-linux parent`: 5 passed.
+- `cargo xtask build-ebpf`: PASS. The object has a `task_newtask` function in its `tracepoint`
+  section and an `AISME_PARENTS` map (`readelf -s`).
+
+**Guest half pending**: acceptance steps 3–5 are the owner's VM runs (step 4 of *Order and
+measurements*). *Corrected during implementation:* step 4 below names two existing tests as
+reading `snapshot()`. Only `a_vanished_process_has_no_parent_and_is_counted` does
+(`crates/aisme-linux/src/sensor.rs`); `the_parent_is_read_from_proc_stat` calls `read_parent`.
 
 **Emerged from the guest runs.** `WalSink` fsyncs once per tick that wrote anything
 (`crates/aisme-agentd/src/wal.rs:9-12`), on the loop's own thread. The comment at the loop
@@ -727,7 +742,19 @@ This point is therefore the parent taken in the kernel. The loop's latency is po
 
 ## Point 18 — Events still queued at shutdown are lost without a word
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented.** `FINAL_DRAIN_TICKS`, `drain_after_stop` and `final_drain` in
+`crates/aisme-agentd/src/main.rs`; the scenario prints the `final drain` line; CHANGELOG *Fixed*.
+`cargo test -p aisme-agentd final_drain`: 2 passed. Clippy is clean, and `run_slice` stays under its
+line limit. *Corrected during implementation:*
+- The drain runs only on a stop **by signal**, not after every loop end. A `--ticks N` run ends by
+  its own bound, and draining there would change what those runs and their tests count.
+- `drain_after_stop` takes the tick to continue from. `engine.tick` takes the tick as its clock
+  (`now_ns`), and restarting at 0 would move it backwards.
+- It is called from the signal branch of `run_slice`, not from `finish`, which keeps `finish` free
+  of the engine.
+- The empty tick that ends the drain counts as a tick run: 1 500 events take 4 ticks.
 
 **Emerged from the guest runs.** The loop ends on `stop_requested()` after the current tick
 (`crates/aisme-agentd/src/main.rs`). Nothing drains the ring or the declaration channel again,
@@ -795,7 +822,29 @@ to `FINAL_DRAIN_TICKS`, and says so when that is not enough. CHANGELOG *Fixed*.
 
 ## Point 19 — Paths are resolved in the daemon's context, not the observed process's
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented**, on a corrected premise. The challenge below says a check on the **result** covers
+every route through `/proc/self`. Measured before implementing (`os.open(p, O_PATH)` then
+`readlink`, 2026-12-22), it does not:
+- `/dev/stdout` resolved to the process's own output file;
+- `/proc/self/exe` resolved to its binary;
+- `/proc/self/status` resolved to `/proc/<pid>/status`, and `/proc/thread-self/status` to
+  `/proc/<pid>/task/<pid>/status`.
+
+`open` follows a **magic link** (`fd/N`, `exe`, `cwd`, `root`) to the real file, so the result never
+names `/proc/<pid>`. What `crates/aisme-linux/src/resolve.rs` does instead:
+1. It refuses a relative path.
+2. It refuses a written path under the six standard aliases (`/proc/self`, `/proc/thread-self`,
+   `/dev/fd`, `/dev/stdin`, `/dev/stdout`, `/dev/stderr`) or under the daemon's own `/proc/<pid>`.
+3. It refuses a result under the daemon's own `/proc/<pid>`, whatever route reached it.
+
+None is cached. The remainder, a crafted symlink to `/proc/self/fd/N`, is point 22. Tests:
+`a_path_through_the_daemons_own_proc_is_left_unresolved` refuses six paths (including a symlink to
+`/proc/self/status`, caught by the result check) and resolves another process's `/proc/<pid>/status`.
+`a_relative_path_is_left_unresolved` covers the relative case. `cargo test -p aisme-linux resolve::`
+gives 7 passed. The scenario prints `resolver: N path(s) under the daemon's own /proc`. Plan F2 Hot
+loop row; CHANGELOG *Fixed*.
 
 **Emerged from the guest runs.** `RealpathResolver` opens the path as the observed process wrote
 it, but **from the daemon** (`crates/aisme-linux/src/resolve.rs:5`). `/proc/self/...` becomes the
@@ -905,6 +954,21 @@ after the kernel has faulted the page in for the syscall itself.
 - **Falsified by:** a guest run with no `path=` empty open.
 - **Direction:** read the path at exit for every session open, not only for denials.
 
+## Point 22 — A crafted symlink to `/proc/self/fd/N` still resolves to the daemon's file
+
+**Estado:** PENDIENTE
+
+**Emerged while implementing point 19, not implemented.** Point 19 refuses the standard aliases,
+the daemon's own `/proc/<pid>`, and any result inside it. A symlink a session creates
+(`ln -s /proc/self/fd/1 ~/x`) and then opens passes all three: `open(O_PATH)` in the daemon follows
+the magic link to the daemon's own descriptor, and the result is the daemon's file.
+- **Harm today:** a path recorded wrongly, and resolved, so it is no longer marked as the caller's
+  string. It needs a deliberate act by the session.
+- **Bias:** both. A wrong path is decided on as if it were canonical.
+- **Falsified by:** a test that opens such a symlink and gets `None`.
+- **Direction:** resolve with `openat2(…, RESOLVE_NO_MAGICLINKS)` where the kernel has it (5.6 and
+  later), and keep point 19's checks where it does not (5.4, `ENOSYS`).
+
 ---
 
 ## Order and measurements
@@ -945,6 +1009,10 @@ after the kernel has faulted the page in for the syscall itself.
 - *"`attribution: PASS`"* (guest runs 2 and 3): the check accepted any single action, where the
   plan asked for the tool's own. Lesson: when implementing an acceptance check, a weaker predicate
   than the plan's is a defect, not a simplification.
+- *"A check on the resolved result covers every route through `/proc/self`"* (mine, point 19's
+  amplification): a magic link (`/proc/self/fd/N`, `exe`, `cwd`, `root`) resolves to the real file,
+  so `/dev/stdout` came back as the process's own output file. Lesson: in `/proc`, a link and its
+  target live in different namespaces of meaning; test the routes, not just the destination.
 - *"The probe tells where the declaration was lost"* (mine, run 2): placed before the hook, it
   changed the hook's timing. Lesson: a probe goes where it cannot move what it measures.
 

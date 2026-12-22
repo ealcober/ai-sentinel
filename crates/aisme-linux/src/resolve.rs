@@ -6,6 +6,21 @@
 //! which is what the kernel itself would say the path is. It is done here and
 //! not in `aisme-core` because it is I/O, and `A-01` keeps I/O out of L1.
 //!
+//! **It resolves in the daemon's context, so it refuses what that context
+//! would answer wrongly** (`docs/22` point 19). A relative path is left
+//! unresolved: its base is the opener's `dirfd` or working directory, which the
+//! event does not carry. A path through `/proc/self`, `/proc/thread-self`,
+//! `/dev/fd`, `/dev/std{in,out,err}` or the daemon's own `/proc/<pid>` is left
+//! unresolved: resolved here it names the daemon's files — `/dev/stdout` would
+//! be the daemon's log. And any result that lands in the daemon's own
+//! `/proc/<pid>` is refused, whatever route reached it. The caller's string
+//! stays, with `FLAG_PATH_UNRESOLVED`, which is exactly true.
+//!
+//! ponytail: a symlink an agent creates that points at `/proc/self/fd/N` passes
+//! all three, because `open` follows the magic link to the daemon's own file.
+//! `openat2` with `RESOLVE_NO_MAGICLINKS` closes it on 5.6 and later
+//! (`docs/22` point 22). Mount namespaces and relative bases are `F5.CO.04`'s.
+//!
 //! **Every buffer is fixed and owned by the resolver**, so a resolution
 //! allocates nothing: `std::fs::canonicalize` would be shorter and returns a
 //! freshly allocated `PathBuf` on every call, which is an allocation per event
@@ -42,7 +57,9 @@ pub struct ResolverCounts {
     pub hits: u64,
     /// Resolved by asking the kernel.
     pub misses: u64,
-    /// The kernel could not resolve it; the event keeps `FLAG_PATH_UNRESOLVED`.
+    /// Not resolved: the kernel could not, the path is relative, or it would
+    /// be answered from this process's own `/proc` entry. The event keeps
+    /// `FLAG_PATH_UNRESOLVED`.
     pub unresolved: u64,
     /// Entries dropped to make room. An unbounded cache is a slow leak on a
     /// 50 MB budget and a silent one, so the evictions are counted.
@@ -55,6 +72,29 @@ pub struct RealpathResolver {
     clock: u64,
     counts: ResolverCounts,
     scratch: [u8; PROC_FD_MAX],
+    /// `/proc/<this process's pid>`: a resolution there is the daemon's, not
+    /// the observed process's (`docs/22` point 19).
+    own_proc: [u8; PROC_PID_MAX],
+    own_proc_len: usize,
+}
+
+/// `/proc/` plus a decimal pid.
+const PROC_PID_MAX: usize = b"/proc/".len() + 10;
+
+/// Paths that name the **resolving** process, whoever opened them: resolved
+/// by the daemon they answer with the daemon's own files.
+const SELF_ALIASES: [&[u8]; 6] = [
+    b"/proc/self",
+    b"/proc/thread-self",
+    b"/dev/fd",
+    b"/dev/stdin",
+    b"/dev/stdout",
+    b"/dev/stderr",
+];
+
+/// Whether `path` is `prefix` or lies beneath it.
+fn under(path: &[u8], prefix: &[u8]) -> bool {
+    path.starts_with(prefix) && (path.len() == prefix.len() || path[prefix.len()] == b'/')
 }
 
 impl RealpathResolver {
@@ -91,11 +131,15 @@ impl RealpathResolver {
                 live: false,
             });
         }
+        let mut own_proc = [0u8; PROC_PID_MAX];
+        let own_proc_len = write_proc_pid(&mut own_proc, std::process::id());
         RealpathResolver {
             entries,
             clock: 0,
             counts: ResolverCounts::default(),
             scratch: [0; PROC_FD_MAX],
+            own_proc,
+            own_proc_len,
         }
     }
 
@@ -177,6 +221,29 @@ impl RealpathResolver {
     }
 }
 
+/// Write `/proc/<pid>` into `buf`, returning its length.
+fn write_proc_pid(buf: &mut [u8; PROC_PID_MAX], pid: u32) -> usize {
+    const PREFIX: &[u8] = b"/proc/";
+    buf[..PREFIX.len()].copy_from_slice(PREFIX);
+    let mut digits = [0u8; 10];
+    let mut n = 0;
+    let mut v = pid;
+    loop {
+        digits[n] = b'0' + u8::try_from(v % 10).unwrap_or(0);
+        v /= 10;
+        n += 1;
+        if v == 0 {
+            break;
+        }
+    }
+    let mut i = PREFIX.len();
+    for d in digits[..n].iter().rev() {
+        buf[i] = *d;
+        i += 1;
+    }
+    i
+}
+
 /// Write `/proc/self/fd/<fd>\0` into `buf`, returning its length.
 ///
 /// Hand-written because `format!` allocates and this is the hot path.
@@ -210,6 +277,12 @@ impl PathResolver for RealpathResolver {
         if len == 0 || len > buf.len() {
             return None;
         }
+        let own = &self.own_proc[..self.own_proc_len];
+        let asked = &buf[..len];
+        if asked[0] != b'/' || under(asked, own) || SELF_ALIASES.iter().any(|a| under(asked, a)) {
+            self.counts.unresolved += 1;
+            return None;
+        }
         self.clock += 1;
         let mut key = [0u8; MAX_PATH];
         let klen = len.min(MAX_PATH);
@@ -228,6 +301,12 @@ impl PathResolver for RealpathResolver {
             self.counts.unresolved += 1;
             return None;
         };
+        // Any other route into the daemon's own entry: refused, and never
+        // cached, so the cache cannot hand it to a later process either.
+        if under(&out[..vlen], &self.own_proc[..self.own_proc_len]) {
+            self.counts.unresolved += 1;
+            return None;
+        }
         self.counts.misses += 1;
         let i = self.slot_for();
         let clock = self.clock;
@@ -281,6 +360,74 @@ mod tests {
         assert_eq!(r.counts().misses, 1);
         assert_eq!(r.counts().hits, 0);
         let _ = fs::remove_dir_all(&d);
+    }
+
+    /// **Paths that name the resolving process are left as written**
+    /// (`docs/22` point 19): resolved by the daemon they would name the
+    /// daemon's own files — `/dev/stdout` its log, `/proc/self/exe` its binary.
+    /// A symlink into `/proc/self/status` reaches the daemon's entry by another
+    /// route and is refused on its result. None is cached. Another process's
+    /// `/proc` entry still resolves: the guard is about *this* process.
+    #[test]
+    fn a_path_through_the_daemons_own_proc_is_left_unresolved() {
+        let d = tmpdir("self");
+        let link = d.join("to-self");
+        std::os::unix::fs::symlink("/proc/self/status", &link).expect("symlink");
+        let own = format!("/proc/{}/exe", std::process::id());
+        let mut r = RealpathResolver::with_capacity(8);
+        let refused: [&[u8]; 6] = [
+            b"/proc/self/status",
+            b"/dev/stdout",
+            b"/proc/thread-self/status",
+            b"/proc/self/fd/0",
+            own.as_bytes(),
+            &bytes_of(&link),
+        ];
+        for path in refused {
+            let mut buf = [0u8; MAX_PATH];
+            buf[..path.len()].copy_from_slice(path);
+            assert_eq!(
+                r.resolve(&mut buf, path.len()),
+                None,
+                "{}",
+                String::from_utf8_lossy(path)
+            );
+            assert_eq!(&buf[..path.len()], path, "the caller's string stays");
+        }
+        assert_eq!(r.counts().unresolved, 6);
+        assert_eq!(r.counts().hits, 0, "nothing refused was cached");
+
+        let mut child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .expect("spawn sleep");
+        let other = format!("/proc/{}/status", child.id());
+        let mut buf = [0u8; MAX_PATH];
+        buf[..other.len()].copy_from_slice(other.as_bytes());
+        let n = r.resolve(&mut buf, other.len());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(
+            n.map(|n| buf[..n].to_vec()),
+            Some(other.into_bytes()),
+            "another process's entry resolves"
+        );
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    /// A relative path's base is the opener's, which the event does not carry;
+    /// resolved here it would be the daemon's working directory.
+    #[test]
+    fn a_relative_path_is_left_unresolved() {
+        assert!(
+            std::path::Path::new("Cargo.toml").exists(),
+            "the test runs in the crate root"
+        );
+        let mut r = RealpathResolver::with_capacity(4);
+        let mut buf = [0u8; MAX_PATH];
+        buf[..10].copy_from_slice(b"Cargo.toml");
+        assert_eq!(r.resolve(&mut buf, 10), None);
+        assert_eq!(r.counts().unresolved, 1);
     }
 
     /// A path that does not exist has no canonical form, and the resolver says

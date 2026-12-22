@@ -29,11 +29,16 @@ use aya::{Ebpf, EbpfLoader};
 /// `EACCES` or `EPERM`, which is how a denial nobody was notified about is
 /// recorded and not only enforced (`docs/19` point 3).
 ///
+/// `task_newtask` records each session process's parent in the kernel when it
+/// is created, so an event carries its parent however late it is drained
+/// (`docs/22` point 17, `ADR-12`).
+///
 /// Each entry is the program's symbol in the object — also its name to `aya` —
 /// and the tracepoint it attaches to.
-const PROGRAMS: [(&str, (&str, &str)); 2] = [
+const PROGRAMS: [(&str, (&str, &str)); 3] = [
     ("sys_enter_openat", ("syscalls", "sys_enter_openat")),
     ("sys_exit_openat", ("syscalls", "sys_exit_openat")),
+    ("task_newtask", ("task", "task_newtask")),
 ];
 /// Map names, as the BPF object exports them.
 const EVENTS_MAP: &str = "AISME_EVENTS";
@@ -195,34 +200,44 @@ impl Default for BpfSensor {
 /// Slots in the parent cache. A power of two, so a slot is a mask.
 const PARENT_SLOTS: usize = 4096;
 
-/// How many sensed events were given their parent at the drain, and how many
-/// could not be — shared with the daemon, which reports both when it stops.
+/// Where each sensed event's parent came from — the kernel, `/proc` at the
+/// drain, or nowhere — shared with the daemon, which reports all three when it
+/// stops.
 ///
-/// **Counted because the fill cannot be complete.** A process that exits before
-/// its first event is drained has no `/proc` entry left to ask, and its events
-/// keep `ppid = 0`. How many that is on a real workload is a measurement
-/// (`docs/22` point 4), and a counter nobody reads would leave it a guess.
+/// **Counted because the `/proc` fill cannot be complete.** A process that
+/// exits before its first event is drained has no `/proc` entry left to ask,
+/// and its events keep `ppid = 0`. The kernel supplies the parent of every
+/// process created inside a session (`docs/22` point 17); the other two counts
+/// say how much was left to the drain and how much it lost, and a counter
+/// nobody reads would leave that a guess.
 #[derive(Default)]
 pub struct ParentCounts {
+    kernel: std::sync::atomic::AtomicU64,
     filled: std::sync::atomic::AtomicU64,
     unknown: std::sync::atomic::AtomicU64,
 }
 
 impl ParentCounts {
-    /// `(given a parent, left without one)`.
+    /// `(carried from the kernel, given from /proc, left without one)`.
     #[must_use]
-    pub fn snapshot(&self) -> (u64, u64) {
+    pub fn snapshot(&self) -> (u64, u64, u64) {
         use std::sync::atomic::Ordering::Relaxed;
-        (self.filled.load(Relaxed), self.unknown.load(Relaxed))
+        (
+            self.kernel.load(Relaxed),
+            self.filled.load(Relaxed),
+            self.unknown.load(Relaxed),
+        )
     }
 }
 
 /// Each sensed process's parent, read from `/proc` at the drain and cached by
 /// `tgid` (`docs/22` point 2).
 ///
-/// The BPF program leaves `ppid` at 0, because reading `task_struct->real_parent`
-/// needs CO-RE against a vmlinux BTF that F2 does not load. Correlation walks
-/// parents, so this fills it while the process can still be asked.
+/// The BPF program sets `ppid` for every process created inside a session
+/// (`task_newtask`, `docs/22` point 17). It leaves 0 for a process created
+/// outside one — the supervisor `aisme run`, which joins its session cgroup
+/// itself — and correlation walks parents, so this fills those while the
+/// process can still be asked.
 ///
 /// **No allocation after `start`** (`I-22`): the slots are allocated once, the
 /// path and the line are stack buffers, and the file is read with raw
@@ -231,8 +246,8 @@ impl ParentCounts {
 /// ponytail: a cached parent outlives its process. A `tgid` reused while still
 /// cached would be given its predecessor's parent; Linux hands pids out
 /// sequentially up to `pid_max` (4 194 304), so that needs four million forks in
-/// one session. The fork tracepoint (`sched_process_fork`, plan F3) removes the
-/// race and the cache together.
+/// one session. Only processes created outside a session reach this cache, and
+/// in F2 that is the long-lived supervisor.
 struct ParentCache {
     slots: Box<[(u32, u32)]>,
     counts: std::sync::Arc<ParentCounts>,
@@ -244,6 +259,18 @@ impl ParentCache {
             slots: vec![(0, 0); PARENT_SLOTS].into_boxed_slice(),
             counts: std::sync::Arc::default(),
         }
+    }
+
+    /// Give `event` its parent: the kernel's when it carries one, otherwise
+    /// `/proc`'s, and count which.
+    fn fill(&mut self, event: &mut RawEvent) {
+        if event.ppid != 0 {
+            self.counts
+                .kernel
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return;
+        }
+        event.ppid = self.parent(event.tgid);
     }
 
     /// The parent of `tgid`, or 0 when it can no longer be read.
@@ -405,10 +432,10 @@ impl Sensor for BpfSensor {
             ))
         })?;
 
-        // Both programs or neither. A failure on the second returns before
-        // `loaded` is set, so `ebpf` is dropped and the first detaches with it:
-        // a sensor that records opens but not the denials among them would
-        // report half a picture as a whole one.
+        // Every program or none. A failure on a later one returns before
+        // `loaded` is set, so `ebpf` is dropped and the earlier ones detach
+        // with it: a sensor that records opens but not the denials among them,
+        // or not their parents, would report part of a picture as the whole.
         for (name, (category, event)) in PROGRAMS {
             let program: &mut TracePoint = ebpf
                 .program_mut(name)
@@ -475,11 +502,10 @@ impl Sensor for BpfSensor {
             // gap in `seq` rather than as a silently misread event (§3.6).
             if let Ok(exact) = <[u8; RAW_EVENT_SIZE]>::try_from(bytes) {
                 let mut event = RawEvent::from_bytes(exact);
-                // The program leaves the parent to the drain; asked now, while
-                // the process most likely still exists (`docs/22` point 2).
-                if event.ppid == 0 {
-                    event.ppid = loaded.parents.parent(event.tgid);
-                }
+                // The kernel's parent when the program had one; otherwise asked
+                // now, while the process most likely still exists (`docs/22`
+                // points 2 and 17).
+                loaded.parents.fill(&mut event);
                 // `push` cannot fail: `remaining() > 0` was just checked, and
                 // this is the only writer.
                 if out.push(event).is_ok() {
@@ -681,7 +707,7 @@ mod tests {
         let gone = child.id();
         child.wait().expect("reap");
         assert_eq!(cache.parent(gone), 0);
-        assert_eq!(cache.counts.snapshot(), (0, 1));
+        assert_eq!(cache.counts.snapshot(), (0, 0, 1));
 
         let me = std::process::id();
         let mine = cache.parent(me);
@@ -691,7 +717,34 @@ mod tests {
             mine,
             "the second answer comes from the cache"
         );
-        assert_eq!(cache.counts.snapshot(), (2, 1));
+        assert_eq!(cache.counts.snapshot(), (0, 2, 1));
+    }
+
+    /// A parent the kernel supplied is kept, and counted as the kernel's: the
+    /// drain never overwrites it with a later `/proc` answer (`docs/22`
+    /// point 17).
+    #[test]
+    fn a_parent_from_the_kernel_is_kept_and_counted() {
+        let mut cache = ParentCache::new();
+        let mut event = RawEvent::ZERO;
+        event.tgid = std::process::id();
+        event.ppid = 41;
+        cache.fill(&mut event);
+        assert_eq!(event.ppid, 41);
+        assert_eq!(cache.counts.snapshot(), (1, 0, 0));
+    }
+
+    /// An event the kernel had no parent for is still given one from `/proc`.
+    #[test]
+    fn a_missing_parent_is_still_read_from_proc() {
+        let mut cache = ParentCache::new();
+        let mut event = RawEvent::ZERO;
+        event.tgid = std::process::id();
+        cache.fill(&mut event);
+        // SAFETY: `getppid` takes no arguments and cannot fail.
+        let real = unsafe { libc::getppid() };
+        assert_eq!(event.ppid, u32::try_from(real).expect("a pid"));
+        assert_eq!(cache.counts.snapshot(), (0, 1, 0));
     }
 
     #[test]

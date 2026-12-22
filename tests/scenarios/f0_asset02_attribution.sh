@@ -24,7 +24,8 @@
 # Predicted before the first run (docs/22 point 4), on 6.8: the sensor attaches;
 # the session registers; `aisme-agentsim --to-trace` recovers one tool call and
 # a few dozen opens; the tool's opens fall inside the declared call and are
-# attributed; the parent fill leaves few events without a parent. PASS needs
+# attributed; the kernel supplies every in-session parent (task_newtask,
+# docs/22 point 17) and /proc only the supervisor's, so none is left without. PASS needs
 # every open between the two declarations, less the end hook's own, attributed:
 # fewer means point 1 or 2 does not hold in a guest.
 
@@ -88,10 +89,10 @@ sed 's/^/  run: /' "$W/run.log"
 # The hot loop drains every millisecond; a second is a thousand ticks of slack.
 sleep 1
 kill -TERM $D; wait $D
-grep -E '^sensor: .* given their parent' "$W/agentd.log" | sed 's/^/  /'
+grep -E '^sensor: .* parent' "$W/agentd.log" | sed 's/^/  /'
 # How many ticks a second ran and the longest one: a stalled loop drains late,
 # and a late drain asks /proc about processes that have exited (docs/22 point 17).
-grep -E '^run: (stopped|longest)' "$W/agentd.log" | sed 's/^/  /'
+grep -E '^run: (stopped|longest|final drain)' "$W/agentd.log" | sed 's/^/  /'
 
 "$B/aisme-agentsim" --to-trace "$W/wal" "$W/trace.txt" > "$W/trace.log" 2>&1
 sed 's/^/  trace: /' "$W/trace.log"
@@ -111,6 +112,10 @@ ATTRIBUTED=$((ACTIONS - CALLS - UNATTRIBUTED - AMBIGUOUS))
 "$B/aisme-forensicd" --tail "$W/wal" --once > "$W/wal.txt" 2>&1
 echo "  WAL (seq ts tgid pid ppid kind path):"
 head -150 "$W/wal.txt" | sed 's/^/    /'
+# docs/22 point 19: no path may be resolved through the daemon's own /proc.
+# The daemon's pid is $D; a resolution there names the daemon's files, not the
+# opener's. Must print 0.
+echo "  resolver: $(grep -c "path=/proc/$D/" "$W/wal.txt") path(s) under the daemon's own /proc"
 # **What the tool did**, from the WAL rather than from the recorder: every open
 # between the start declaration and the end one, less the end hook's own. On
 # 2026-12-22 the guest printed PASS with `attributed: 1` while these were 34 and

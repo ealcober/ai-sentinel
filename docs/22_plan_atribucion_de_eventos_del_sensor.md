@@ -1507,7 +1507,7 @@ by construction. CHANGELOG *Changed*.
 
 ## Point 25 — Events the kernel drops are counted and never read
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented, host half.** The steps below, as written:
 - `DROPS_MAP`, `DropsWatch` (exported) and `sum_per_cpu` in `crates/aisme-linux/src/sensor.rs`;
@@ -1524,7 +1524,8 @@ Measured:
 **Guest half not observed yet.** Run 5 printed no drop line, because the scenario kept only the
 `sensor:` lines that contain `parent`. Step 4 below says that grep "already prints the new line";
 it did not. The revision widened it to `'^sensor: .* (parent|dropped|drop count)'`, checked against
-the daemon's three line shapes. The next run of point 4's scenario shows the count.
+the daemon's three line shapes. **Point 4's run 6 (2026-12-22, `aisme-agentd` `3c562da4aa2d`)
+printed `sensor: 0 event(s) dropped in the kernel (ring or map full)`.**
 
 **Emerged from the revision, not implemented. Recommended before point 11.** The BPF program
 counts in `AISME_DROPS` every event it could not deliver: a full ring buffer, a full in-flight map,
@@ -1651,13 +1652,15 @@ failing against the in-place write) runs as a canary after the commit.
 
 ## Point 27 — A deferred open leaves a gap in `seq`
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented in the revision of 2026-12-22**, as a defect point 21 introduced. `observe_openat`
 takes `seq` in the branch that submits, after the deferral decision, so a discarded slot consumes
 no number. The exit program already took its own at submit. `cargo xtask build-ebpf`: PASS.
-**Guest half pending:** in point 4's scenario, the deferring CPU's `seq` runs without a gap
-(run 5 had none at 17 and 52).
+**Guest half, measured in point 4's run 6:** the deferring CPU's `seq` runs 1 to 98 without a
+gap. The two deferred opens (`/usr/lib/locale/locale-archive`) sit at 17 and 52 in sequence, which
+are exactly the numbers missing from run 5's WAL under the earlier code. The two runs are the
+before and after.
 
 **Emerged from point 4's run 5, not implemented.** `observe_openat` takes the next sequence number
 (`event.seq = next_seq()`, `crates/aisme-ebpf/src/main.rs:221`) before it reads the path. When the
@@ -1835,6 +1838,10 @@ clean, and `verify-docs`, `verify-budgets`, `verify-layering` and `test-skeleton
 - Point 25's guest half has not been observed, because the scenario hid its line until this
   revision.
 - Point 27, remediated here, awaits its guest run.
+
+**Closed by point 4's run 6** (2026-12-22): points 25 and 27 hold in the guest, and both are
+`AUDITADO`. The only point not audited is 11, the final recording, which is the owner's and seals
+this plan.
 
 **Reversion, real.** Each production change was undone on a clean tree and restored with
 `git checkout`. The test failed in every case:

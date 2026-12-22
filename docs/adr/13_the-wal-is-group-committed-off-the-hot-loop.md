@@ -58,7 +58,7 @@ default is a one-line change.
 
 - [x] `cargo test -p aisme-agentd wal::`: the group commit survives a roll and a drop; `tick` has
   no flusher.
-- [ ] `docs/22` point 4's guest scenario: `run: longest tick` under 5 000 µs (295 616 µs before).
+- [x] `docs/22` point 4's guest scenario: `run: longest tick 382 µs` (295 616 µs before), 2026-12-22.
 
 ## Sources
 

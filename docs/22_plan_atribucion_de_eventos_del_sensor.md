@@ -1086,7 +1086,9 @@ Measured:
 - The WAL's opening moved into `open_wal`, because the new argument pushed `run_slice` past
   clippy's 100 lines (102).
 
-**Guest half pending:** under 5 000 µs in point 4's scenario.
+**Guest half, measured 2026-12-22 (point 4's run 5, `aisme-agentd` `8d8b074d0b3d`):**
+`run: longest tick 382 µs (tick 102, 1 event(s))`, under the predicted 5 000 µs. The same scenario
+measured 295 616 µs before this point.
 
 **Split from point 17 by the owner's decision, 2026-12-22.** Point 4's run 4 measured
 `run: longest tick 295616 µs (tick 87, 10 event(s))`, the first fsync of a guest's fresh disk. It is not amplified in this run.
@@ -1209,7 +1211,12 @@ The scenario counts empty paths (`paths: N empty`, checked against a three-line 
 the one with a path not). `cargo xtask build-ebpf`: PASS. The object has `AISME_DEFERRED`, and
 `sys_exit_openat` is 2 032 bytes.
 
-**Guest half pending:** `paths: 0 empty`, and `ws11: PASS` unchanged.
+**Guest half, measured 2026-12-22 (run 5):**
+- `paths: 0 empty`.
+- The opens that were recorded empty in runs 3 and 4 now carry their path: `/usr/lib/locale/locale-archive`
+  (seq 18 and 53).
+- `ws11: PASS`, with denials unchanged.
+- Point 27 records a side effect: a deferred open leaves a gap in `seq`.
 
 **Emerged while amplifying point 19, not amplified in this run.** Run 3 recorded two opens with an
 empty path (seq 17 and 52, both from processes that had just started). `observe_openat` reads the
@@ -1367,7 +1374,8 @@ unchanged. **Acceptance:** `cargo test -p aisme-linux resolve::` reports 8 passe
 `cargo test -p aisme-agentsim hooks_own_action` passes, and `cargo test -p aisme-agentsim`: 31
 passed. Clippy is clean.
 
-**Guest half pending:** `attributed: 34 of the tool's 34`.
+**Guest half, measured 2026-12-22 (run 5):** `attributed: 34 of the tool's 34 open(s)`,
+`harness: 2 (the hooks' own actions, inside unattributed)`, `attribution: PASS` at equality.
 
 **Emerged from point 4's run 4, not implemented.** Run 4 attributed 35 opens against the tool's 34.
 The 35th is `/proc/self/maps`, opened by the end hook itself (tgid 1068, seq 36, ts 142025625653).
@@ -1510,8 +1518,11 @@ Measured:
   an incomplete recording`); a sensor with no count line is refused (`completeness is unknown`); no
   sensor prints `no sensor ran`.
 
-**Guest half pending:** the scenario's `sensor: 0 event(s) dropped` line (step 6 of *Order and
-measurements*).
+**Guest half not observed.** Run 5 printed no drop line, because the scenario keeps only the
+`sensor:` lines that contain `parent` (`tests/scenarios/f0_asset02_attribution.sh:93`). Step 4
+below says that grep "already prints the new line"; it does not. The daemon writes the line; the
+scenario drops it. This is a finding for `challenge-revision`: widen the grep to
+`'^sensor: .* (parent|dropped|drop count)'`, then run the scenario once more.
 
 **Emerged from the revision, not implemented. Recommended before point 11.** The BPF program
 counts in `AISME_DROPS` every event it could not deliver: a full ring buffer, a full in-flight map,
@@ -1635,6 +1646,23 @@ changes, the second cursor reads back, and no temporary file is left. **Acceptan
 failing against the in-place write) runs as a canary after the commit.
 
 **5. Documentation.** The comment at `write_cursor`. CHANGELOG *Fixed*.
+
+## Point 27 — A deferred open leaves a gap in `seq`
+
+**Estado:** PENDIENTE
+
+**Emerged from point 4's run 5, not implemented.** `observe_openat` takes the next sequence number
+(`event.seq = next_seq()`, `crates/aisme-ebpf/src/main.rs:221`) before it reads the path. When the
+read fails and the open is deferred (point 21), the slot is discarded with that number. The exit
+program then emits the open under a new number. Run 5's WAL has no `seq` 17 or 52. A gap in `seq`
+is how a skipped record shows (`crates/aisme-linux/src/sensor.rs:550`, §3.6), so these gaps say
+something is missing when nothing is.
+- **Harm today:** small. No reader acts on gaps yet, and `seq` is per CPU (run 5 restarts at 1 on a
+  second CPU), which limits what a gap can say anyway.
+- **Bias:** pessimistic. A false "lost record".
+- **Falsified by:** a run with deferred opens and no gap in `seq` on the deferring CPU.
+- **Direction:** take the number only when the enter event is submitted, after the deferral
+  decision.
 ---
 
 ## Order and measurements
@@ -1692,6 +1720,12 @@ failing against the in-place write) runs as a canary after the commit.
 - *"`--load-sensor` on 5.4 judges the three-program object"* (mine, point 17's acceptance step 4):
   5.4 refuses the ring buffer before any program is judged, and F2 does not support it. Lesson:
   the oldest kernel for a check is the oldest the phase supports, not the oldest in the matrix.
+- *"The scenario's `sensor:` grep already prints the drop line"* (mine, point 25's step 4): it
+  keeps only lines with `parent`, so run 5 could not show the count. Lesson: when an acceptance
+  depends on a filter, run the filter on the new line before claiming it passes.
+- *"A deferred open is invisible except for its path"* (mine, point 21): the discarded slot had
+  already taken a sequence number. Lesson: everything an event consumes before it can be
+  discarded is part of the deferral.
 - *"A check on the resolved result covers every route through `/proc/self`"* (mine, point 19's
   amplification): a magic link (`/proc/self/fd/N`, `exe`, `cwd`, `root`) resolves to the real file,
   so `/dev/stdout` came back as the process's own output file. Lesson: in `/proc`, a link and its

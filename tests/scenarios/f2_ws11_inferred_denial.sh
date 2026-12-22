@@ -68,6 +68,9 @@ echo "  records naming the outside path: $SEEN; inferred denials for it: $OUT"
 echo "  inferred denials inside the scope: $IN; for the missing file: $MISSING"
 if [ "$SESSION" -eq 0 ]; then
   echo "  ws11: FAIL - no session event at all: the cgroup id is not the inode, or the watch did not precede the command"
+  # What tells those apart from a sensor that never fed the WAL at all.
+  echo "  WAL lines of any kind: $(wc -l < "$W/wal.txt"); agentd.log, last lines:"
+  tail -5 "$W/agentd.log" | sed 's/^/    /'
 elif [ "$OUT" -eq 1 ] && [ "$IN" -eq 0 ] && [ "$MISSING" -eq 0 ]; then
   echo "  ws11: PASS"
 else

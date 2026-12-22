@@ -83,6 +83,7 @@ writes — so they hold for scripted runs, and an interactive agent gets the wri
 | use `open` or `openat2` instead of `openat` | trapped too; `openat2` is refused outright | all three path-opening syscalls are filtered |
 | escape through a child, a grandchild, a shell three deep | supervised all the way down | `aisme run` is the session's ancestor |
 | switch off its own approvals (`--dangerously-skip-permissions` and similar) | **no verdict changes** | the policy never consults the agent |
+| be refused a file and hope nobody notices (any `EACCES`/`EPERM` on `openat`) | the denial is **recorded** with its path and `errno`, marked as inferred, even when no supervisor was woken | `aisme-agentd --sensor`, `sys_exit_openat` (measured in a guest) |
 
 **Not yet, and said plainly:** blocking network egress (the cgroup connect hook is phase `F3`);
 catching an action that contradicts what the agent *declared* it would do (the correlation engine is

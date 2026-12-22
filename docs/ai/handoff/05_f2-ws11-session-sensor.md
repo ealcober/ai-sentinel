@@ -3,6 +3,11 @@
 **Written 2026-10-14.** For whoever picks this up next, human or model. The reasoning is in
 [`docs/19`](../../19_challenge_ampliacion_sensor_de_sesion.md); this note is the state.
 
+> **Closed 2026-12-22: `ws11: PASS` on ubuntu-24.04.** The output and the defect the first boot
+> found (the sensor loaded twice, its session map orphaned) are in `docs/ai/STATE.md`'s Done table.
+> What follows is the state as it was handed over, kept because its failure guide is how that
+> defect was found.
+
 ## Where it is
 
 **Built and tested on the host. Not yet run in a guest, and the guest run is what closes it.**

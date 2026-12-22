@@ -314,10 +314,10 @@ Plan GATE F2 block: the new line and its prediction. `docs/ai/STATE.md`: the gue
 
 | Claim | How it is verified | Where |
 |---|---|---|
-| `bpf_get_current_cgroup_id()` equals `st_ino` of the session's cgroup v2 directory on 64-bit kernels | A session event arrives in the guest at all | Point 2, guest |
-| `sys_exit_openat`'s `ret` is at offset 16 on every matrix kernel | The format-file probe | Point 3, `vm probe` |
-| A tracepoint program on `sys_exit_openat` may call `bpf_probe_read_user_str` on the stashed pointer | The verifier accepts the program in the guest | Point 3, guest |
-| `aisme run` creates and joins a session cgroup when run as root by cloud-init in the guest | The guest line prints the session's cgroup | Point 4, guest |
+| ~~`bpf_get_current_cgroup_id()` equals `st_ino` of the session's cgroup v2 directory on 64-bit kernels~~ **Verified on 6.8 (ubuntu-24.04), 2026-12-22:** 105 session `FileOpen` records arrived. The first boot recorded none, for a different reason: the sensor was started twice and the daemon watched the first load's map (`BpfSensor::start`) | A session event arrives in the guest at all | Point 2, guest |
+| `sys_exit_openat`'s `ret` is at offset 16 on every matrix kernel. **Verified on 6.8** (`exit_offset ret = 16  MATCHES`); the rest of the matrix is unmeasured | The format-file probe | Point 3, `vm probe` |
+| ~~A tracepoint program on `sys_exit_openat` may call `bpf_probe_read_user_str` on the stashed pointer~~ **Verified on 6.8:** the program loaded and the inferred denial carried its path | The verifier accepts the program in the guest | Point 3, guest |
+| ~~`aisme run` creates and joins a session cgroup when run as root by cloud-init in the guest~~ **Verified on 6.8:** `cgroup /sys/fs/cgroup/system.slice/cloud-final.service/aisme-1242b703befce62c` | The guest line prints the session's cgroup | Point 4, guest |
 | ~~Consuming `FilePayload`'s reserved tail does not require a `WIRE_VERSION` change~~ **Verified:** `SCHEMA_HASH` digests the `RawEvent` offsets and the kind codes and nothing inside a payload (`crates/aisme-ebpf-common/src/version.rs:30-48`), so a field that consumes a payload's tail moves no hashed number — which is §3.6's append-only rule as the code enforces it | Read before the edit | Point 3 |
 
 ## Order of landing

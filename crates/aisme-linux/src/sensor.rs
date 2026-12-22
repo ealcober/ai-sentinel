@@ -218,6 +218,16 @@ fn cause_of(text: &str) -> &'static str {
 
 impl Sensor for BpfSensor {
     fn start(&mut self, _cfg: &SensorConfig) -> Result<()> {
+        // A started sensor stays the one it is. The composition root starts it
+        // to reach its session map (`platform::requested_sensor`, and
+        // `platform::sensors`), and `Engine::start` then starts every sensor it
+        // holds. A second load built new maps and attached new programs while
+        // `SessionWatch` kept the first load's session map alive: the daemon
+        // wrote every watch into a map no attached program read, and a guest
+        // session recorded nothing at all (`ws11: FAIL - no session event`).
+        if self.loaded.is_some() {
+            return Ok(());
+        }
         if OBJECT.is_empty() {
             return Err(Error::unsupported(
                 "no BPF object is embedded; run `cargo xtask build-ebpf` and rebuild",

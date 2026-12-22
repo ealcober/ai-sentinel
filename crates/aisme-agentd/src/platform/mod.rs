@@ -234,8 +234,9 @@ pub fn requested_sensor() -> std::io::Result<(Box<dyn Sensor>, std::sync::Arc<Se
 ///
 /// The id a session is watched by is its cgroup directory's inode: on cgroup
 /// v2 that is the kernfs id `bpf_get_current_cgroup_id` returns, on a 64-bit
-/// kernel. **Proven only in a guest**, by the strongest test available — if the
-/// two differed, no session event would arrive at all (`docs/19`, register).
+/// kernel. **Proven in a guest** (6.8, `tests/scenarios/f2_ws11_inferred_denial.sh`),
+/// by the strongest test available — if the two differed, no session event would
+/// arrive at all (`docs/19`, register). No host test can, since one would load BPF.
 pub struct SessionSensor(#[cfg(target_os = "linux")] aisme_linux::SessionWatch);
 
 impl SessionSensor {

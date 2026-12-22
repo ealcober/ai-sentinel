@@ -199,7 +199,7 @@ point 2's choice, which selects the wording.
 
 ## Point 4 — The README's scope advice does not let Claude Code save its state
 
-**Estado:** BLOQUEO
+**Estado:** AMPLIADO
 
 **1. Challenge.** `README.md:146-157` tells users *"give it the directories it keeps its own state in,
 or it cannot save anything"*, recommends `--scope ~/my-project --scope ~/.claude --scope
@@ -228,18 +228,22 @@ The last row has one candidate escape. Claude Code reads `CLAUDE_CONFIG_DIR`, wh
 - **Bias:** **optimistic**, and user-facing.
 - **Falsified by:** a session under the README's set whose WAL holds no denial under `$HOME`.
 
-**2. Verification.** **BLOQUEO:** one measurement. Under `CLAUDE_CONFIG_DIR=~/.claude`, does Claude
-Code keep its config at `~/.claude/.claude.json` and write nothing to `~/.claude.json`? It also has
-to carry over the existing config, or the user loses their settings. The rest of the table is
-measured above.
+**2. Verification.** ~~**BLOQUEO:** one measurement.~~ **Measured 2026-12-22** (`docs/22` point
+35). With `CLAUDE_CONFIG_DIR` set to an empty directory, Claude Code 2.1.354 created
+`<dir>/.claude.json` and `<dir>/backups/` and left `~/.claude.json`'s modification time unchanged,
+on two local commands that call no API. The variable relocates the file. It does not carry the
+existing config over: an empty directory is a fresh install. The remedy therefore has two parts,
+a one-time `cp ~/.claude.json ~/.claude/.claude.json` and `CLAUDE_CONFIG_DIR=~/.claude` for every
+session. The rest of the table is measured above.
 
 **3. Implementation.** `README.md:146-157` is edited surgically:
 - The command becomes `aisme run --scope ~/my-project --scope ~/.claude --scope /tmp --scope
   ~/.cache/claude-cli-nodejs -- claude`, plus one sentence on toolchain caches (`~/.cargo`,
   `~/.npm`) for the projects that need them.
 - `~/.claude.json` is explained in one sentence: replaced by rename, so no narrow scope can admit it.
-  If the measurement holds, the remedy is `CLAUDE_CONFIG_DIR=~/.claude`; if it does not, the README
-  says the global config is not saved under a scope narrower than `$HOME`.
+  The remedy, measured, is `CLAUDE_CONFIG_DIR=~/.claude` after a one-time `cp ~/.claude.json
+  ~/.claude/.claude.json`. With it, `--scope ~/.claude` covers Claude Code's config, and the README
+  shows both lines.
 - *"measured, without those scopes those writes are simply refused"* keeps its claim and gains its
   figure and source: *"measured: one session refused 97 writes of its own state under a narrower set
   (`docs/21`)"*.
@@ -250,8 +254,8 @@ measured above.
 **5. Documentation.** README as above. `docs/design/02_aisme-run.md` §5, if it lists the set, gets
 the same table row by row. CHANGELOG *Changed*.
 
-**Closing paragraph.** Verified against `README.md:146-157` and the attempt's 97 `$HOME` denials. Open:
-the `CLAUDE_CONFIG_DIR` measurement.
+**Closing paragraph.** Verified against `README.md:146-157` and the attempt's 97 `$HOME` denials. The
+`CLAUDE_CONFIG_DIR` measurement is made (section 2): it relocates the file and does not migrate it.
 
 ## Point 5 — Pseudo-terminals are refused in every scoped session
 

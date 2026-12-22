@@ -450,7 +450,27 @@ two attempts (the figures above) and the condition. The status line becomes *"Ac
 
 **BLOQUEO:** point 4's `attribution: PASS` in a guest (ADR-11's amendment makes it the condition), then the recording itself, which needs the owner's `sudo` and a working session. The procedure in `tools/reference-recording/` is ready for it: its smoke phase removes `AISME_AGENTD_SOCKET` (point 5), its readiness is the `ipc: serving` line (point 14), and `seal-trace --out` serves a dry run (point 3).
 
-**Depends on:** points 1–4, and 10's decision.
+**Depends on:** points 1–4, and 10's decision. **Since attempt 4, also on points 28–31.**
+
+**Attempt 4, 2026-12-22, pinned at `eeff1be`, not sealed.** `rec.sh stop`:
+- `48850 event(s) drained`, `WAL: 48850 lines`, 48 778 `FileOpen`, 72 `ToolCall` (36 calls);
+- `0 without one`;
+- **`1375 event(s) dropped in the kernel`**;
+- `session: 118s`.
+
+`aisme-agentsim --to-trace` on a copy of the WAL: **36 tool calls, 0 attributed, 48 778
+unattributed**, 288 of them the harness's. `seal` refuses it on the drop count, and `seal-trace`
+would refuse it on the attribution.
+
+Both causes are measured from its own WAL:
+- **The hook topology.** Point 28: every `aisme declare` runs under a `sh -c` that Claude Code
+  spawns, so the recorder's sibling rule never meets a tool's process.
+- **The loop.** Point 30: a 39 254 µs tick drained a full 512-event batch, and an 819-event ring
+  cannot hold what arrives meanwhile.
+
+The owner moves the WAL aside as `discarded-4`, as attempts 1–3 were, on their own machine and
+never committed (`rec.sh start` refuses a non-empty `wal`). Once point 28 is implemented, it is
+re-processed offline as that point's acceptance.
 
 **Procedure:** `tools/reference-recording/` as its README states: `pin`, `smoke`, `start`,
 `session`, `stop`, `seal`.
@@ -1674,6 +1694,397 @@ something is missing when nothing is.
 - **Falsified by:** a run with deferred opens and no gap in `seq` on the deferring CPU.
 - **Direction:** take the number only when the enter event is submitted, after the deferral
   decision.
+
+## Point 28 — The recorder misses Claude Code's hook topology
+
+**Estado:** AMPLIADO
+
+**Emerged from attempt 4.** The chain is reconstructed from attempt 4's own WAL (`tgid → ppid`):
+
+```
+hook:  aisme declare (918815) → sh -c (918814) → claude (917273) → … → aisme run (917263)
+tool:  the tool's process (918895)          → claude (917273) → … → aisme run (917263)
+```
+
+All 72 declarations share the same grandparent: `claude`, 917273.
+
+**1. Challenge.**
+- **Why the recorder attributed nothing.** Its sibling rule (`crates/aisme-agentsim/src/record.rs`,
+  `attribute`) matches a declaration whose `ppid` is in the action's ancestry. Here the
+  declarer's `ppid` is its hook shell, which no tool process descends from.
+- **Why the guest scenario passed.** In point 4's scenario the agent shell ran `aisme declare`
+  directly, so the declarer's parent was the agent. The scenario did not reproduce the topology
+  it existed to prove. Point 29 makes it.
+- **The rule that holds for both.** The **agent** is the process that spawns the hooks. It is the
+  deepest common ancestor of the declarers' **parents**. With pre- and post-tool hooks there are
+  always at least two declarations, and for both topologies that gives `claude` (or the
+  scenario's agent shell).
+  - **Harness** is every declarer and every ancestor of a declarer below the agent (the hook
+    shells).
+  - An action **belongs to the in-flight call** when it descends from the agent, is not the
+    harness's and not the agent's own, and the agent's child it descends from was born at or
+    after that call's start. Birth is the child's first event, or its earliest descendant's.
+  - With more than one call in flight, the action is **ambiguous**, as today. The rule that an
+    ancestor's own declaration is exact (a declaring process that forks) is kept.
+- **Two classes stay unattributed, and are counted on their own.**
+  - The agent's own actions (`agent: N`). Claude's in-process tools (Read, Edit, Grep) open files
+    from `claude` itself, and so does its housekeeping, and nothing in a process identity tells
+    them apart. A ground truth that guessed would be wrong in the optimistic direction, the one
+    `docs/20` refuses (`F0.ASSET.02` row (`:1373`): *"a most-recent heuristic in a ground truth is
+    worse than the same heuristic in a detector"*).
+  - Children born before the call (`background: N`). Attempt 4's largest children are MCP servers
+    started at launch (18 971 opens under `~/.npm` from one `npx` process; 3 791 and 2 778 under
+    `~/.local`). Their work during an MCP tool call cannot be told apart from their own.
+- **Measured offline on attempt 4's WAL**, with the rule above, before any code: 10 858 tool
+  opens attributed, 1 001 ambiguous, 27 605 by agent children while no call was in flight, 8 135
+  the agent's own (2 021 of them during a call), 432 the harness's. No background child acted
+  during a call (0), so the birth guard changes nothing here and guards the MCP case
+  structurally.
+- **Harm today:** yes, total. Attribution is 0 in a real session.
+- **Bias:** conservative.
+- **Falsified by:** re-processing attempt 4's WAL and getting `attributed` near 10 858.
+
+**2. Verification.**
+- **Safe:** offline code, with no product path.
+- **The format's rule:** `docs/20` already puts the harness's actions in `unattributed`. The agent
+  and background classes are its rule for "not explained by a tool call", made explicit and
+  counted.
+- **Edge:** with fewer than two declarations, the agent is the single declarer's parent. That is
+  the scenario's direct topology, and a session with one hook and one call is ambiguous by
+  construction anyway.
+
+**3. Implementation.** In `crates/aisme-agentsim/src/record.rs`:
+1. `fn agent_of(declarations: &[Declaration], ends: &[(u32 /*tgid*/, u32 /*ppid*/)], parents) -> Option<u32>`.
+   It takes the deepest common ancestor of every declarer's parent (start and end hooks), or the
+   single declarer's parent.
+2. `harness` becomes the declarers plus their ancestors strictly below the agent.
+3. `fn birth(parents, events) -> BTreeMap<u32, u64>`: each process's first event, lowered to the
+   earliest event of any descendant.
+4. `attribute` keeps the ancestor-own rule first. It then replaces the sibling rule with: find the
+   agent's child in the action's ancestry. If there is none, `Unexplained`. If the action is the
+   agent's own, `Agent`. If the child was born before the in-flight call's start, `Background`.
+   Otherwise apply the in-flight count as today: `One` gives `Token`, `Several` gives `Ambiguous`,
+   `Idle` gives `Unexplained`.
+5. `Recorded` gains `agent: u32` and `background: u32`, counted inside `unattributed`, and the
+   `--to-trace` summary prints both lines.
+6. `Attribution` gains `Agent` and `Background`. Both write token 0, as the format defines for
+   "no tool call".
+
+**4. Tests.**
+- New: `a_hook_run_through_a_shell_is_attributed`. The agent is 100, the hook shell 110 under 100,
+  the declarer 111 under 110, the tool 120 under 100, and its child 121. Both tool opens are
+  attributed. The hook shell's and the declarer's are harness.
+- New: `a_child_born_before_the_call_is_background`. Child 130 under the agent makes its first
+  open before the start declaration and another during the call. The second is `background`.
+- New: `the_agents_own_open_is_counted_as_the_agent`.
+- Existing: every test keeps its verdicts. Their topology has the declarer directly under the
+  agent (`ppid` 100), which the single-parent edge and the common-ancestor rule both resolve to
+  100.
+
+**Acceptance:**
+- `cargo test -p aisme-agentsim` passes.
+- `aisme-agentsim --to-trace` on a copy of `discarded-4/wal` (owner's machine) reports
+  `attributed` within 5 % of 10 858, `ambiguous` near 1 001, and `harness`, `agent` and
+  `background` printed.
+
+**5. Documentation.**
+- **`docs/20`:** the join rule: agent, harness, agent's own, background. Point 9's prediction becomes
+  "attributed is the tool calls' subprocess actions; a real session's MCP servers and the agent's
+  in-process tools are unattributed by rule, and counted".
+- **The plan's `F0.ASSET.02` row:** "or to one made by a child of an ancestor" becomes "or, when
+  exactly one call is in flight, to that call, for an action that descends from the agent that
+  spawns the hooks".
+- **CHANGELOG** *Fixed*.
+
+## Point 29 — The guest scenario reproduces Claude Code's topology and its bursts
+
+**Estado:** AMPLIADO
+
+**1. Challenge.** Point 4's scenario proved a topology Claude Code does not have (point 28), and a
+load far below a real session's. Attempt 4's densest millisecond held 225 opens, and an MCP server
+at launch opened 18 971 files. To be the check that comes before the host is used, the scenario
+must contain each shape that broke the host:
+- hooks through `sh -c`;
+- a tool child spawned directly by the agent;
+- a background child started before the call that acts during it;
+- the agent's own open;
+- a burst large enough to fill an 819-event ring behind a slow tick.
+- **Harm today:** a guest PASS does not predict the host. Measured: run 6 PASS, attempt 4 attributed
+  0.
+- **Bias:** optimistic.
+- **Falsified by:** a guest PASS followed by a host recording that attributes nothing or drops
+  events.
+
+**2. Verification.** Safe: guest only (`I-12`). The burst reads files under `/usr` and writes
+nothing.
+
+**3. Implementation.** In `tests/scenarios/f0_asset02_attribution.sh`, the session's agent script
+becomes:
+1. A background child, started first: `sh -c 'sleep 0.3; cat /etc/os-release > /dev/null' &`. It
+   was born before the call, and its open falls inside it.
+2. The pre-tool hook as Claude Code runs it: `sh -c "echo '$PRE' | $B/aisme declare"`.
+3. The tool as a direct child: `cat /etc/hostname > /dev/null`, run by the agent shell, plus a
+   grandchild burst: `find /usr/lib -xdev -type f -name '*.so*' -print0 | head -z -n 20000 | xargs -0 -n 200 cat > /dev/null`.
+4. The agent's own open: `read _ < /etc/hostname`, done by the agent shell itself.
+5. The post-tool hook through `sh -c`.
+
+The verdict checks, from the recorder's summary and the WAL:
+- `attributed` equals the tool's opens (the cat and the burst), computed from the WAL as today;
+- `background` ≥ 1 and `agent` ≥ 1;
+- `harness` counts the hooks and their shells;
+- `sensor: 0 event(s) dropped`;
+- `paths: 0 empty`.
+
+The predicted lines are written in the header before the run.
+
+**4. Tests.** The scenario is the test.
+
+**Acceptance:** `cargo xtask vm run ubuntu-24.04 --with-dist -- "$(cat tests/scenarios/f0_asset02_attribution.sh)"`
+prints `attribution: PASS` with `sensor: 0 event(s) dropped`. *Predicted:* with point 30's ring,
+0 drops. Without it, the burst would show drops, which is the scenario now proving it can fail.
+
+**5. Documentation.** The scenario's header lists the shapes and why each is there. `docs/22`
+point 4 keeps runs 1–6 as they ran.
+
+## Point 30 — The kernel drops events when a tick runs long
+
+**Estado:** AMPLIADO
+
+**1. Challenge.** Measured in attempt 4:
+- the longest tick was **39 254 µs** with a full 512-event batch;
+- the densest millisecond held 225 opens;
+- the ring holds 819 events (256 KiB, `AISME_EVENTS`, `crates/aisme-ebpf/src/main.rs:94`), about
+  3.6 ms of that peak.
+
+Any tick longer than that, at peak, loses events. The tick's cost was measured apart:
+- a resolver hit costs **596 ns**;
+- a miss with eviction costs **14 798 ns**, mostly the `openat2`, `readlink` and `close` syscalls;
+- so 512 misses take 7.6 ms with a warm page cache (a throwaway crate against `aisme-linux`, run on
+  the host, 2026-12-22).
+
+My hypothesis that the linear cache scan caused the stall therefore falls: a hit is cheap. What
+can reach 39 ms is a path lookup that misses the kernel's dentry cache and reads metadata from a
+slow disk, on the loop's thread. That stays unmeasured (*Register*). Whatever the stall, the ring
+is the margin, and 819 events is too little margin.
+- **Remedy now:** the ring grows to **4 MiB**, about 12 787 events, 57 ms at the measured peak and
+  more than the 39 ms tick. The cost is kernel memory and, on the consumer side, at most 4 MiB of
+  touched pages against the daemon's 42 MB RSS target (`budgets.toml`, `[process.agentd]`), with
+  5–8 MB measured at idle.
+- **Measure next:** the resolver's share of a tick. The resolver times itself (`Instant`, in L2) and
+  the run summary prints `resolver: total N µs, longest M µs`. That says whether moving resolution
+  off the loop (`F5.CO.04`) is owed sooner.
+- **Harm today:** yes, measured. 1 375 events lost in a 118 s session.
+- **Bias:** optimistic for anyone reading a WAL without point 25's line; point 25 reports it.
+- **Falsified by:** a burst run with a full ring and 0 drops at the old size, or drops at the new
+  one.
+
+**2. Verification.**
+- **Safe:** the ring size is a constant of the object. The kernel requires a power-of-two multiple
+  of the page size, and 4 MiB is one.
+- **Kernels:** 5.8 and later (F2's floor) accept it.
+- **Budget:** `verify-budgets` measures idle RSS, where ring pages are not touched.
+
+**3. Implementation.**
+1. `crates/aisme-ebpf/src/main.rs`: `AISME_EVENTS` becomes `RingBuf::with_byte_size(4 * 1024 *
+   1024, 0)`, and its doc comment states the arithmetic (12 787 events, 57 ms at 225 per ms).
+2. `crates/aisme-linux/src/resolve.rs`: `ResolverCounts` gains `nanos_total: u64` and
+   `nanos_longest: u64`. `resolve` times itself with `Instant` around the cache-miss path (a hit is
+   596 ns and not worth a clock read).
+3. `crates/aisme-agentd/src/main.rs`, `finish`: one line, `run: resolver {total} µs in misses, longest
+   {longest} µs`, from the resolver the loop already owns. `finish` gains the counts as an argument.
+4. `tools/reference-recording/rec.sh` `stop`: its grep adds `run: (longest|resolver)`.
+
+**4. Tests.**
+- New: `the_resolver_times_its_misses`. After three misses, `nanos_total > 0` and `nanos_longest ≤
+  nanos_total`.
+- Guest: point 29's burst.
+
+**Acceptance:**
+- `cargo test -p aisme-linux resolver_times` reports 1 passed.
+- `cargo xtask build-ebpf` reports PASS.
+- `cargo xtask verify-budgets` reports PASS.
+- Point 29's scenario prints `sensor: 0 event(s) dropped` with its burst, and a `run: resolver` line.
+
+**5. Documentation.** The ring's doc comment. The plan's F2 *Transport* row: "Ringbuf
+reserve/commit, 4 MiB". CHANGELOG *Fixed*.
+
+## Point 31 — One further recording, under an amendment to ADR-11
+
+**Estado:** BLOQUEO
+
+**1. Challenge.** ADR-11 permits one host recording under `--scope /`. Its amendment of 2026-12-22
+makes the recording conditional on a guest `attribution: PASS`. Attempt 4 met that condition and
+still could not be sealed (point 11), because the guest did not reproduce the host (points 28–30).
+A further recording is therefore a second exception to `I-12`, and the authority to grant it is
+the owner's.
+
+**Recommendation, reasoned:** amend ADR-11 once more, for **one** recording (attempt 5), on three
+conditions that each answer a measured failure:
+1. point 29's scenario PASSes with the Claude Code topology and the burst, with 0 drops;
+2. attempt 4's WAL, re-processed offline under point 28, attributes within 5 % of 10 858;
+3. `rec.sh stop` shows 0 drops before `seal`, which `seal` already enforces.
+
+The alternatives are worse:
+- **Sealing attempt 4 with 1 375 drops** makes the reference trace silently incomplete.
+- **Seal attempt 4 after point 28** fixes the attribution offline, but the trace would still miss
+  2.7 % of its events.
+- **Recording in a guest** is impossible: a guest cannot host a real Claude Code session
+  (`docs/10`, step 6).
+
+**2. Verification.** **BLOQUEO:** the owner's decision. It is an exception to `I-12`, and only the
+owner grants those. Everything the amendment needs is prepared:
+- the conditions above;
+- attempt 4's record (point 11);
+- `discarded-4` kept for condition 2.
+
+**3. Implementation, once decided.** `docs/adr/11_one-re-record-of-the-reference-trace.md` gains a
+second *Amendment* section dated with the decision:
+- attempt 4 and its two causes, with figures;
+- one further recording, attempt 5, on the three conditions above;
+- "no attempt 6: a further failure needs a new ADR".
+
+ADR-11's status line names both amendments.
+
+**4. Tests.** Docs only. **Acceptance:** `cargo xtask verify-docs` PASS, and the amendment cites the
+three conditions.
+
+**5. Documentation.** ADR-11 as above. STATE's next step. `docs/20` point 9 references the attempt
+numbering.
+
+## Point 32 — The recording tool names a superseded ADR and hides its own lines
+
+**Estado:** AMPLIADO
+
+**1. Challenge.** `tools/reference-recording/rec.sh` `start` refuses an existing WAL with
+`ADR-10 permits one` (`rec.sh:70`). ADR-10 is superseded by ADR-11. Two more gaps:
+- the refusal does not say what to do, which is to move the attempt aside as `discarded-N`, as
+  attempts 1–4 were;
+- `stop` prints no `run: longest tick`, so attempt 4's 39 ms stall was found by reading the log
+  by hand.
+- **Harm today:** small. A misleading citation, and a manual step.
+- **Bias:** none on data.
+- **Falsified by:** `start` naming ADR-11 and the move command.
+
+**2. Verification.** Safe: messages and a grep.
+
+**3. Implementation.**
+- `start`'s refusal: `$REC/wal already holds a recording; ADR-11 permits one per amendment. Move it
+  aside first: mkdir "$REC/discarded-N" && mv "$REC"/{wal,wal.txt,agentd.log,started,stopped,settings.before.json} "$REC/discarded-N/"`.
+- `stop`'s grep gains `run: (longest|resolver)` (point 30).
+
+**4. Tests.** None automated; the tool is a procedure. **Acceptance:** `bash -n
+tools/reference-recording/rec.sh` passes, and `REC=<a scratch dir holding a non-empty wal>
+bash tools/reference-recording/rec.sh start` (after `pin`) prints the ADR-11 refusal with the
+command, and exits 1 before any `sudo`.
+
+**5. Documentation.** `tools/reference-recording/README.md`, *Phases*: `start` refuses an existing
+recording and says how to move it aside.
+
+## Point 33 — The three-program object on the oldest kernel F2 supports
+
+**Estado:** AMPLIADO
+
+**1. Challenge.** Point 17's acceptance step 4 aimed `--load-sensor` at 5.4, which refuses the ring
+buffer before any program is judged. The check it meant is the oldest kernel F2 supports in the VM
+matrix: debian-11, 5.10 (`xtask/src/vm.rs`, the image list). It has not run with the three
+programs, and point 30 grows the ring too.
+- **Harm today:** an open question, not a defect. The verifier on 5.10 has not seen
+  `task_newtask` or the deferral map.
+- **Bias:** optimistic if assumed.
+- **Falsified by:** `REFUSED` on 5.10.
+
+**2. Verification.** Safe: a guest.
+
+**3. Implementation.** No code. The run is the owner's, after point 30.
+
+**4. Tests.** **Acceptance:** `cargo xtask vm probe debian-11` prints both `task_newtask_offset`
+rows `MATCHES`, and `cargo xtask vm run debian-11 --with-dist -- "/usr/lib/aisme/aisme-agentd
+--load-sensor"` reports the sensor accepted.
+
+**5. Documentation.** ADR-12's open follow-up is ticked with the result. STATE Done row.
+
+## Point 34 — A session whose scope covers the cgroup filesystem can leave its cgroup
+
+**Estado:** AMPLIADO
+
+**Measured on the host, 2026-12-22**, with `aisme run`. A session process wrote its own pid into
+its parent cgroup's `cgroup.procs`:
+- under `--scope /tmp` the write is refused, because Landlock denies it outside the scope;
+- under **`--scope /`**, the recording's scope, it succeeds. The process's cgroup became the VS Code
+  scope above the session's.
+
+The sensor selects events by cgroup (`AISME_SESSIONS`), so everything that process and its
+descendants do afterwards is unobserved. Landlock and seccomp follow the task, so enforcement
+stays.
+
+**1. Challenge.**
+- **Who is exposed.** A session is exposed only when its write scope covers `/sys/fs/cgroup`. The
+  recording's scope does (ADR-11); the README's advice does not.
+- **Fixing it in F2.** The real fix is in the kernel: a `cgroup:cgroup_attach_task` tracepoint
+  records the move (`EventKind::ProcCgroupMove` exists), and membership follows the process
+  lineage that `AISME_PARENTS` already holds. That is a probe outside F2's scope, so F3 owns it.
+- **What F2 does.** It states the limit, and keeps a test that asserts the gap is open, the
+  pattern STATE uses for the configuration-file gap (`F3.EN.11`). The day it closes, someone has
+  to read why it was there.
+- **For the reference recording:** Claude Code does not move itself between cgroups. A move would
+  show as a process whose events stop mid-session, and point 25's drop line would not see it.
+  This is stated in ADR-11's amendment (point 31).
+- **Harm today:** an open path, not exercised.
+- **Bias:** optimistic, for observation.
+- **Falsified by:** a process under `--scope /` failing to move, or its later events still
+  reaching the WAL.
+
+**2. Verification.** Safe: documentation, one test, and one plan row.
+
+**3. Implementation.**
+1. `crates/aisme-cli/tests/session.rs`: `a_session_scoped_to_root_can_leave_its_cgroup`. Under
+   `--scope /` the command writes its pid into the parent cgroup's `cgroup.procs` and reads
+   `/proc/self/cgroup`. The test asserts that the move succeeds, documented as the gap. A
+   companion test asserts it is refused under a narrow scope.
+2. `docs/design/01_permission-model.md`: a row in its limits, giving the measurement and the F3
+   remedy.
+3. The plan: a new F3 row, `F3.OB.11` (`cgroup:cgroup_attach_task`, tracepoint: the move, and
+   session membership kept by lineage), cited from this point.
+
+**4. Tests.** As in step 1. **Acceptance:** `cargo test -p aisme-cli --test session leave_its_cgroup`
+reports 2 passed, and `cargo xtask verify-docs` PASS.
+
+**5. Documentation.**
+- The permission model's limits row.
+- The plan's F3 row.
+- README, *Monitor an agent*: one sentence. A scope that covers `/sys/fs/cgroup`, such as `/`, lets
+  the session leave the sensor's view; a narrower scope does not.
+
+## Point 35 — `docs/21`'s states lag what was done, and its blocker is measured
+
+**Estado:** AMPLIADO
+
+**1. Challenge.** Verified in `docs/21_challenge_ampliacion_scopes_de_la_grabacion.md`:
+- **Points 1 and 2 (`AMPLIADO`) were executed** by ADR-11 and `rec.sh`'s `--scope /`.
+- **Points 3, 5, 6 and 7 (`AMPLIADO`) are not implemented.** Point 3 is why the plan's
+  `F0.ASSET.02` row still names `~/.claude`, `~/.claude.json` and `/tmp` as the recording's scope,
+  where ADR-11 made it `/`.
+- **Point 4 (`BLOQUEO`) waited for one measurement,** now made on the host: with
+  `CLAUDE_CONFIG_DIR` set to an empty directory, Claude Code 2.1.354 created `<dir>/.claude.json`
+  and `<dir>/backups/`, and left `~/.claude.json`'s modification time unchanged. The variable
+  relocates the file, so `--scope ~/.claude` plus `CLAUDE_CONFIG_DIR=~/.claude` covers Claude Code's
+  state with one scope. The cost is a one-time copy of `~/.claude.json` into `~/.claude/`; without
+  it Claude Code starts as a fresh install.
+- **Harm today:** a stale plan row, and README advice that refuses 97 writes.
+- **Bias:** misleading navigation.
+- **Falsified by:** a `challenge-implementar docs/21` run leaving those rows stale.
+
+**2. Verification.** Safe: documents.
+
+**3. Implementation.**
+1. `docs/21` point 4 becomes `AMPLIADO`, with this measurement (done in this run).
+2. `/challenge-implementar docs/21` runs its points 3–7. Points 1 and 2 are marked `IMPLEMENTADO`
+   with ADR-11 and `rec.sh` as the evidence.
+
+**4. Tests.** As `docs/21` defines per point. **Acceptance:** `docs/21` has no point left `AMPLIADO`
+after its implementation run, and `cargo xtask verify-docs` PASS.
+
+**5. Documentation.** `docs/21` itself, and the plan row its point 3 names.
 ---
 
 ## Order and measurements
@@ -1711,6 +2122,17 @@ something is missing when nothing is.
 
      Also `tests/scenarios/f2_ws11_inferred_denial.sh` must still print `ws11: PASS` (point 21).
    - Any line that misses its prediction names the point to reopen.
+7. **Fourth round, after attempt 4:**
+   - **Point 31 first**, since it is the owner's decision: whether a further recording is
+     authorised at all.
+   - Then points 28, 29, 30 and 32 in one run. Point 28 is offline and re-processes `discarded-4`;
+     point 29's scenario needs points 28 and 30.
+   - Then point 33 (guest), and points 34 and 35, which are independent.
+   - Measurements, predicted before any is run:
+     - `discarded-4` re-processed: `attributed` within 5 % of 10 858, `ambiguous` near 1 001;
+     - point 29's scenario: `attribution: PASS`, 0 drops, `background ≥ 1`, `agent ≥ 1`;
+     - debian-11 `--load-sensor` accepted.
+   - Then attempt 5, if point 31 is granted.
 
 ## Fallen claims, with their lesson
 
@@ -1737,6 +2159,16 @@ something is missing when nothing is.
 - *"A deferred open is invisible except for its path"* (mine, point 21): the discarded slot had
   already taken a sequence number. Lesson: everything an event consumes before it can be
   discarded is part of the deferral.
+- *"The guest scenario proves the join in the real topology"* (mine, point 4): its hooks ran
+  `aisme declare` directly from the agent, and Claude Code runs them through `sh -c`. Run 6 PASSed
+  and attempt 4 attributed 0. Lesson: a scenario that stands in for a host is checked against the
+  host's own process tree, read from a host WAL, before its PASS is trusted.
+- *"Attributed is the majority of actions"* (`docs/20` point 9, and point 11's prediction): in a
+  real session the MCP servers' and the agent's own opens dominate. Offline, about 10 858 of
+  48 778 opens are a tool's. Lesson: a session's background is part of its shape, and the
+  prediction names it.
+- *"The resolver's linear cache scan stalls the loop"* (mine, point 30): a hit costs 596 ns.
+  Lesson: time the suspected stage before naming it.
 - *"A check on the resolved result covers every route through `/proc/self`"* (mine, point 19's
   amplification): a magic link (`/proc/self/fd/N`, `exe`, `cwd`, `root`) resolves to the real file,
   so `/dev/stdout` came back as the process's own output file. Lesson: in `/proc`, a link and its
@@ -1759,11 +2191,15 @@ something is missing when nothing is.
   its offsets move across the matrix. It is from memory. Point 17's choice does not rest on it
   alone: the 7.2.15 layout with `__string` and the missing thread/process distinction are both
   read from the headers.
-- That a session process can leave its session cgroup by writing its pid into a `cgroup.procs` it
-  owns in the user's delegated tree, and so leave the sensor's view (not Landlock's or seccomp's,
-  which follow the task). Not measured. If a guest shows it, it becomes a numbered point.
-- That the caller's path page is resident by `sys_exit_openat`, because the kernel copied the path
-  during the syscall (point 21). Not measured.
+- ~~That the caller's path page is resident by `sys_exit_openat` (point 21).~~ **Measured** in
+  point 4's runs 5 and 6: `paths: 0 empty`, with the deferred opens carrying their path.
+- ~~That a session process can leave its session cgroup by writing its pid into a `cgroup.procs`
+  it owns, and so leave the sensor's view.~~ **Measured** on the host (point 34): yes under a
+  scope that covers `/sys/fs/cgroup` (`--scope /`), no under a narrow one (`--scope /tmp`).
+- That attempt 4's 39 ms tick was a dentry-cache miss reading metadata from a slow disk on the
+  loop's thread (point 30). Not measured. Point 30's resolver timing measures the resolver's share.
+- That an MCP server's work during an MCP tool call cannot be told apart from its own (point 28's
+  `background` class). It is a reasoned limit, not measured on a session with MCP tool calls.
 - ~~Whether GitHub's *non-provider patterns* scanning is free for a public repository (point 9).~~ **Not confirmed** by GitHub's documentation, and so treated as not free; point 9 covers the patterns locally.
 - That no consumer of `ts_ns` reads it as epoch time (point 1). The `grep` in point 1's
   verification settles it before the change.

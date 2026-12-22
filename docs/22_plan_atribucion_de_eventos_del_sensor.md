@@ -505,7 +505,7 @@ link to the shell is cut and 1 action is attributed; with it, 3 are.
 
 ## Point 13 — `register`'s documentation is attached to `json_string`
 
-**Estado:** PENDIENTE
+**Estado:** AMPLIADO
 
 **Emerged during implementation, not blocking, not implemented.**
 `crates/aisme-cli/src/run.rs`: the doc comment that explains `register` sits directly above
@@ -515,6 +515,30 @@ to the wrong function. Rule 5 forbids fixing it in passing.
 - **Bias:** none on behaviour.
 - **Falsified by:** `cargo doc` showing `register`'s text on `register`.
 - **Fix:** move the block to above `fn register`, leaving `json_string` its own summary.
+
+**1. Challenge.** Verified in `crates/aisme-cli/src/run.rs` as it stands. Lines 214–233 are
+`register`'s documentation: what it does, why every session registers, and its `# Errors`. Lines
+234–240 are `json_string`'s, and `json_string` is defined at 241. Rustdoc attaches every `///` line
+to the next item, so both blocks document `json_string`, and `register` (line 259) has none. The
+helper was inserted between the comment and its function by `faee8d4` (2026-09-15). The simplest
+fix is to move the block. Nothing needs rewording.
+- **Harm today:** a reader of the generated docs, or of the source, is told `json_string` registers
+  sessions.
+- **Bias:** none on behaviour.
+- **Falsified by:** `cargo doc` showing `register`'s text on `register` and not on `json_string`.
+
+**2. Verification.** Safe: comments only, no code moves.
+
+**3. Implementation.** The block from `/// Register the session with \`agentd\`, and keep the
+connection.` through `/// never had, and the cost of no daemon there is a directory left behind.`
+will be cut from above `json_string` and pasted directly above `fn register(`, unchanged.
+`json_string` keeps the block that starts `/// One JSON string body, escaped.`
+
+**4. Tests.** None behavioural. **Acceptance:** `cargo doc -q -p aisme-cli --no-deps
+--document-private-items`, then `grep -c "Register the session" target/doc/aisme/run/fn.register.html`
+prints at least 1, and the same `grep` on `target/doc/aisme/run/fn.json_string.html` prints 0.
+
+**5. Documentation.** None beyond the move.
 
 ## Point 14 — `ipc: serving` was printed before the socket was bound
 
@@ -548,7 +572,7 @@ names the line as readiness, and that is now true. CHANGELOG *Fixed*.
 
 ## Point 15 — Plan citations by line number drift, and only task-anchored ones are checked
 
-**Estado:** PENDIENTE
+**Estado:** AMPLIADO
 
 **Emerged during implementation, not blocking, not implemented.** The plan grows, and every line
 added shifts what an informal `plan :NNNN` citation points at. `verify-docs` checks a citation that
@@ -562,6 +586,66 @@ the same change. The 12 anchored ones were moved too, and `verify-docs` confirme
 - **Falsified by:** a check that resolves every `plan :NNNN` and finds none stale.
 - **Fix, to choose:** cite rows by task id instead of line, or extend the `verify-docs` check to
   bare `:NNNN` citations of the plan.
+
+**1. Challenge.** Measured on 2026-12-22: **43** bare plan citations (`plan :NNNN` or
+``plan `:NNNN` ``) in 12 documents. They are, in descending count, `docs/10`, STATE, `docs/06`,
+CHANGELOG, `docs/20`, `docs/21`, `docs/15`, `docs/17`, ADR-11, `docs/14`, `docs/11` and `docs/05`.
+`verify-docs` checks only the anchored form (`task_citations_resolve`,
+`xtask/src/docgate.rs:642`), and only in top-level `docs/*.md`: its directory list is `["docs"]`,
+so STATE (`docs/ai/`), the ADRs and `docs/design/` are never read. Choosing between the two fixes
+the point offers:
+- Dropping line numbers everywhere loses the one thing the anchored form gives, a check that can
+  fail.
+- Anchoring every citation keeps the check, and a task id is stable (task IDs are append-only, per
+  CLAUDE.md).
+
+So every bare citation becomes anchored, or becomes a section reference when the line it meant
+names no task. A new check refuses the bare form, so the count stays at 0. The target of each
+citation is **what the plan said at that line when the citation was written**. That is a
+measurement (`git blame` gives the commit; `git show <commit>:docs/01_phase5_implementation_plan.md`
+gives the line), not a guess.
+- **Harm today:** a reader following a bare citation lands on the wrong row: 15 `:1360` already did.
+- **Bias:** none on behaviour; misleading navigation.
+- **Falsified by:** a bare citation surviving `verify-docs`.
+
+**2. Verification.** Safe: documentation and one read-only check. The rewrite is mechanical, but
+historical documents are touched, so every change is a citation and nothing else. The diff is
+reviewed for that before committing.
+
+**3. Implementation.**
+1. **`tools/plan-citations/`** (`README.md` plus `rewrite.sh`, commented, root from
+   `git rev-parse`; CLAUDE.md's rule for script tools). For each bare citation in `docs/**/*.md`
+   (not `docs/research/`), it takes the line's commit from `git blame --porcelain` and reads the
+   plan at that commit, at the cited line.
+   - If that line names a task id (`` `F<n>.<AREA>.<nn>` ``), the citation becomes
+     `` `TASK` row (`:M`) ``, where `M` is the line of that task's row today.
+   - If it names none, the citation becomes `plan §<number of the nearest heading above it>`, with
+     no line number.
+
+   It prints every rewrite it makes (`file:line old → new`) and changes nothing with `--dry-run`.
+2. **`xtask/src/docgate.rs`:**
+   - `task_citations_resolve` reads `docs/`, `docs/ai/`, `docs/adr/` and `docs/design/`.
+   - A new check, `no bare plan line citations`, fails on the regex
+     ``plan `?:[0-9]{3,4}`?`` outside `docs/research/`, naming file and line.
+   - Both are registered beside the existing checks in `verify-docs`.
+3. Run the tool, read its output, commit the rewrite with the check.
+
+**4. Tests.** New, in `docgate.rs`:
+- `a_bare_plan_citation_is_refused`: a test body holding the bare form (the word *plan* and a
+  four-digit line after a colon) gives one finding; the anchored form gives none.
+- `citations_in_subdirectories_are_checked`: a stale anchored citation in a file under a
+  `docs/ai`-shaped directory is reported. The directory walk is a parameter, so the test passes a
+  temporary tree.
+
+**Acceptance:**
+- `cargo test -p xtask bare_plan_citation` reports 1 passed.
+- `cargo test -p xtask citations_in_subdirectories` reports 1 passed.
+- `cargo xtask verify-docs` PASS.
+- `grep -rEc "plan \`?:[0-9]{4}" docs --include=*.md` reports 0 outside `docs/research/`.
+
+**5. Documentation.** `tools/plan-citations/README.md`. CLAUDE.md's Conventions gain one line: plan
+rows are cited as `` `TASK` row (`:N`) ``, which `verify-docs` checks, and never as a bare line.
+CHANGELOG *Fixed*.
 
 ## Point 16 — The guest scenario passed on any single attributed action
 
@@ -950,7 +1034,7 @@ daemon's own `/proc/self`**". CHANGELOG *Fixed*.
 
 ## Point 20 — The WAL's fsync moves off the hot loop
 
-**Estado:** PENDIENTE
+**Estado:** AMPLIADO
 
 **Split from point 17 by the owner's decision, 2026-12-22.** Point 4's run 4 measured
 `run: longest tick 295616 µs (tick 87, 10 event(s))`, the first fsync of a guest's fresh disk. It is not amplified in this run.
@@ -963,9 +1047,98 @@ gets an ADR first (group commit on a timer, or a writer thread, and what a crash
 - **Bias:** optimistic about latency.
 - **Falsified by:** `run: longest tick` under the budget in a guest run with the sensor.
 
+**1. Challenge.** Verified in `crates/aisme-agentd/src/wal.rs`:
+- `append` writes the batch and then calls `sync_all` on the loop's thread, once per non-empty tick.
+- `roll` syncs too, once per 64 MB segment.
+- The module comment promises that "the window a crash can lose is exactly one tick".
+
+The plan's own row asks for more than this. `F1.RT.05` row (`:1580`) says "`fsync` policy
+configurable", and the code has one fixed policy. Measured:
+- 17 429 µs for a one-event tick on a host (point 17);
+- 295 616 µs in a guest, on the first fsync of a fresh disk (point 4, run 4);
+- against a 1 ms budget.
+
+Options:
+1. **Fsync on a timer, still on the loop.** It still blocks the loop, only less often.
+2. **A flusher thread that group-commits.** The loop writes to the page cache, which returns in
+   microseconds. A dedicated thread calls `sync_data` whenever something was written since its last
+   sync, back to back, so syncs coalesce under load and stop when idle.
+
+Option 2 is the boring one: no timer to tune, no knob for the common case. It is the only one
+that takes the disk out of the loop. The crash window becomes "what was written since the last
+completed sync", at most two fsync durations. A reader (`forensicd --tail`) reads the page cache by
+offset and is unaffected; a torn tail is already handled by replay (`F1.RT.05`). The
+configurability the plan asks for is one flag: `--fsync tick` keeps today's per-tick behaviour, for
+an operator who wants the one-tick window, and `--fsync group` is the default.
+- **Harm today:** yes. Every event waits behind a disk round trip, and the loop runs far below its
+  pace whenever events arrive.
+- **Bias:** optimistic about latency, which the loop's comment once claimed and `docs/22` point 17
+  measured otherwise.
+- **Falsified by:** `run: longest tick` under the budget in a guest run with the sensor.
+
+**2. Verification.**
+- **Durability:** the promise changes from "a crash loses at most one tick" to "a crash loses at
+  most what the flusher had not yet synced". That is a decision about a forensic record, so it
+  gets **ADR-13** first. The owner's decision of 2026-12-22 to move the fsync off the loop "via an
+  ADR, afterwards" is what this executes.
+- **Shutdown:** the sink's `Drop` stops the flusher and calls `sync_all` once more before the file
+  closes. A clean stop is therefore as durable as today, and only a crash has the wider window.
+- **`I-22`:** setting an atomic flag and calling `Condvar::notify_one` allocate nothing.
+- **Budget:** one thread with an idle stack (its RSS is the pages it touches). `verify-budgets`
+  measures it.
+
+**3. Implementation.**
+1. **`docs/adr/13_the-wal-is-group-committed-off-the-hot-loop.md`**, from the template.
+   - *Context:* the measurements above, and `F1.RT.05`'s configurable policy.
+   - *Decision:* group commit on a flusher thread by default, and `--fsync tick` for the per-tick
+     window.
+   - *Consequences:* the crash window, the clean-stop guarantee, one thread.
+2. **`crates/aisme-agentd/src/wal.rs`:**
+   - `pub enum FsyncPolicy { Tick, Group }`.
+   - `WalSink::create(dir, generation, policy)`. Every caller (6 call sites today) passes
+     `FsyncPolicy::Group`, except
+     where a test means `Tick`.
+   - Under `Group`, `create` spawns a flusher holding `Arc<(Mutex<FlushState>, Condvar)>`.
+     `FlushState { file: File /* try_clone of the open segment */, dirty: bool, stop: bool,
+     synced: u64 }`.
+   - `append` writes and, under `Group`, sets `dirty` and notifies. Under `Tick` it syncs inline as
+     today.
+   - `roll` syncs the finished segment inline, as today, then swaps `FlushState.file` for a clone of
+     the new segment.
+   - The flusher waits for `dirty || stop`, clears `dirty`, syncs outside the lock, bumps `synced`,
+     and repeats. On `stop` it syncs once more and exits.
+   - `impl Drop for WalSink` sets `stop`, notifies, and joins.
+   - The module comment's durability paragraph is rewritten for both policies.
+3. **`crates/aisme-agentd/src/main.rs`:**
+   - `parse_run_args` accepts `--fsync tick|group` (default `group`) and passes it to `create`.
+   - The loop comment's fsync sentence becomes: the WAL is group-committed off the loop
+     (`ADR-13`), so a tick's cost is the drain, the resolver and a page-cache write.
+
+**4. Tests.** New, in `wal.rs`:
+- `a_group_commit_is_synced_before_the_sink_closes`: append under `Group`, drop the sink, and the
+  segment replays every event. It also checks the flusher's `synced` count is at least 1, read
+  through a `#[cfg(test)]` accessor.
+- `the_tick_policy_still_syncs_inline`: under `Tick`, `synced` stays 0, because no flusher exists,
+  and the batch counter rises per append.
+
+Existing: every `WalSink::create` call in tests gains the policy argument, and their assertions do
+not change.
+
+**Acceptance:**
+- `cargo test -p aisme-agentd wal::` passes, with the two new tests.
+- `cargo xtask verify-budgets` passes.
+- In point 4's guest scenario, `run: longest tick` is under 5 000 µs. It was 295 616. *Predicted
+  before measuring:* the longest tick becomes the first tick's segment open plus its page-cache
+  write, a few hundred microseconds. A result still above 5 ms means something else on the loop
+  blocks, and the tick it names is the first lead.
+
+**5. Documentation.** ADR-13. Plan `F1.RT.05` row: "`fsync` policy: group commit off the loop by
+default, `--fsync tick` for a one-tick window (`ADR-13`)". The module and loop comments as above.
+CHANGELOG *Changed*.
+
 ## Point 21 — The enter program records an empty path when the caller's page is not resident
 
-**Estado:** PENDIENTE
+**Estado:** AMPLIADO
 
 **Emerged while amplifying point 19, not amplified in this run.** Run 3 recorded two opens with an
 empty path (seq 17 and 52, both from processes that had just started). `observe_openat` reads the
@@ -980,9 +1153,69 @@ after the kernel has faulted the page in for the syscall itself.
 - **Falsified by:** a guest run with no `path=` empty open.
 - **Direction:** read the path at exit for every session open, not only for denials.
 
+**1. Challenge.** Verified in `crates/aisme-ebpf/src/main.rs`:
+- `observe_openat` reserves a ring slot, reads the path with `bpf_probe_read_user_str_bytes`, and
+  on failure submits the event with `path_len = 0`. That is how runs 3 and 4 each recorded two
+  empty paths (run 4: seq 7 and 42, both a process's first opens after `setlocale`).
+- `record_denial` already re-reads the stashed pointer at `sys_exit`, but only for `EACCES` and
+  `EPERM`.
+
+The minimal correct change keeps the enter program as the producer for every open whose path it
+could read. Only when the read fails does it defer: it discards the slot, so no empty event, and
+marks the stash. The exit program then emits that one open, with the path re-read and the outcome
+it now knows. There is never a second event for the same open, so the recorder's counts are not
+doubled. The mark is bit 63 of the stashed pointer: a canonical user-space address on x86-64 and
+arm64 never sets it.
+- **Harm today:** small, measured. An open is recorded without its path, and its trace line hashes
+  an empty string.
+- **Bias:** conservative.
+- **Falsified by:** a guest run with no empty-path open.
+
+**2. Verification.**
+- **Safe:** both programs still return 0 and only observe.
+- **What can be lost:** an open whose exit never runs (the thread killed mid-syscall) was recorded
+  at enter and is now lost when its path read failed. That is rare, and the enter read had already
+  failed for it.
+- **Timestamp:** for a deferred open, `ts_ns` is the exit's, a few microseconds later than the
+  enter's. Correlation orders by `ts_ns` and compares with declarations made milliseconds apart.
+- **Unmeasured premise:** that the page is resident by `sys_exit`, because the kernel copied the
+  path during the syscall (*Register of claims not verified*). The guest acceptance below measures
+  it directly.
+
+**3. Implementation.**
+1. **`crates/aisme-ebpf-common/src/event.rs`** (L0):
+   - `pub const STASH_PATH_UNREAD: u64 = 1 << 63;`
+   - `pub const fn stash(pointer: u64, unread: bool) -> u64`
+   - `pub const fn unstash(value: u64) -> (u64, bool)`
+2. **`crates/aisme-ebpf/src/main.rs`:**
+   - In `observe_openat`, the stash insert moves after the path read and stores
+     `stash(filename, read.is_err())`. On a failed read the reserved slot is `discard`ed instead of
+     submitted.
+   - In `record_denial`, `unstash` the value. When `unread` is set, emit the event whatever `ret`
+     is:
+     - `Outcome::Denied` and `FLAG_INFERRED_FROM_EXIT` for `EACCES`/`EPERM`;
+     - `Outcome::Observed` otherwise.
+
+     Its path is read here (an empty path again only if this read also fails), with
+     `FLAG_PATH_UNRESOLVED`. When `unread` is clear, today's denial-only logic is unchanged.
+   - Rename `record_denial` to `complete_open`, since it now does both, and update its doc comment
+     and every comment that names it (`parent_of`'s caller note from point 17 among them).
+
+**4. Tests.** New, `aisme-ebpf-common`: `a_stashed_pointer_round_trips_with_its_mark`. `stash` and
+`unstash` agree for both marks, and a user-space pointer (`0x0000_7fff_ffff_f000`) never has the
+mark set. **Acceptance:**
+- `cargo test -p aisme-ebpf-common stash` reports 1 passed.
+- `cargo xtask build-ebpf` reports PASS.
+- Point 4's guest scenario prints `paths: 0 empty`. A new line counts `path=` with nothing after it
+  in `wal.txt`. *Predicted:* 0. A non-zero count means the page was not resident at exit either.
+  The claim then falls, and the empty-path event stands as the honest record.
+- `tests/scenarios/f2_ws11_inferred_denial.sh` still prints `ws11: PASS`, so denials are unchanged.
+
+**5. Documentation.** The two programs' doc comments; the CHANGELOG entry under *Fixed*.
+
 ## Point 22 — A crafted symlink to `/proc/self/fd/N` still resolves to the daemon's file
 
-**Estado:** PENDIENTE
+**Estado:** AMPLIADO
 
 **Emerged while implementing point 19, not implemented.** Point 19 refuses the standard aliases,
 the daemon's own `/proc/<pid>`, and any result inside it. A symlink a session creates
@@ -995,9 +1228,55 @@ the magic link to the daemon's own descriptor, and the result is the daemon's fi
 - **Direction:** resolve with `openat2(…, RESOLVE_NO_MAGICLINKS)` where the kernel has it (5.6 and
   later), and keep point 19's checks where it does not (5.4, `ENOSYS`).
 
+**1. Challenge.** Measured on the host (7.2.15, 2026-12-22) with
+`openat2(AT_FDCWD, p, {O_PATH|O_CLOEXEC, 0, RESOLVE_NO_MAGICLINKS})`:
+
+| Path | Result |
+|---|---|
+| `/etc/hostname` | itself |
+| `/proc/self/status` | `/proc/<pid>/status` (point 19's result check catches it) |
+| `/dev/stdout`, `/proc/self/exe`, `/proc/self/fd/0` | `ELOOP` |
+| a symlink to `/proc/self/fd/1` | `ELOOP` |
+| a symlink to `/proc/self/status` | `/proc/<pid>/status` (caught as above) |
+
+So `RESOLVE_NO_MAGICLINKS` closes exactly the remainder point 19 left: every magic link, by any
+route. Point 19's checks close the rest. `libc` 0.2.189, the locked version, has `open_how`,
+`RESOLVE_NO_MAGICLINKS` and `SYS_openat2`. `openat2` exists since 5.6: of the VM matrix, only
+ubuntu-20.04 (5.4) lacks it, and there `ENOSYS` falls back to today's `open(O_PATH)`, with point
+19's checks and this remainder as a stated ceiling.
+- **Harm today:** a session can make the WAL record the daemon's file as its own, and resolved,
+  by a deliberate symlink.
+- **Bias:** both.
+- **Falsified by:** the test below getting `None`.
+
+**2. Verification.**
+- **Safe:** the change turns some resolutions into `None`, never the other way.
+- **Cost:** a legitimate magic link an agent opens (`/proc/<other pid>/fd/N`, `/dev/fd/N`) also stays
+  unresolved. That is the honest answer: its target is another process's descriptor, which a
+  daemon-side resolution cannot name without racing it.
+- **Fallback probe:** the `ENOSYS` probe runs once, at construction, so the hot path never asks
+  twice.
+
+**3. Implementation.** In `crates/aisme-linux/src/resolve.rs`:
+1. A field `openat2: bool`, set at construction by one `openat2` of `/` with `RESOLVE_NO_MAGICLINKS`.
+   `ENOSYS` makes it `false`. Success closes the descriptor.
+2. `ask_kernel` opens with `libc::syscall(libc::SYS_openat2, AT_FDCWD, path, &how, size_of::<open_how>())`
+   when `openat2` is true, and with today's `open(O_PATH | O_CLOEXEC)` otherwise. Any failure,
+   `ELOOP` included, is `None`, as today.
+3. The module's `ponytail:` comment about the crafted-symlink remainder becomes the 5.4-only
+   ceiling it now is.
+
+**4. Tests.** New: `a_crafted_symlink_to_a_magic_link_is_left_unresolved`, a symlink in a temp dir
+to `/proc/self/fd/0`. It asserts `uses_openat2()` first, because the test is meaningless without it
+and the build host runs 7.2. Then the resolution is `None` and nothing is cached. Existing seven
+unchanged. **Acceptance:** `cargo test -p aisme-linux resolve::` reports 8 passed.
+
+**5. Documentation.** The module comment, as in step 3. Plan F2 *Hot loop* row: "…resolved with
+`openat2(RESOLVE_NO_MAGICLINKS)` where the kernel has it". CHANGELOG *Fixed*.
+
 ## Point 23 — The end hook's own open is attributed to the call it closes
 
-**Estado:** PENDIENTE
+**Estado:** AMPLIADO
 
 **Emerged from point 4's run 4, not implemented.** Run 4 attributed 35 opens against the tool's 34.
 The 35th is `/proc/self/maps`, opened by the end hook itself (tgid 1068, seq 36, ts 142025625653).
@@ -1013,9 +1292,55 @@ it from *attributed*.
   declaring process (a hook) could be recorded as the harness's and kept out of the tool call.
   Whether the reference trace wants that is the format's question (`docs/20`).
 
+**1. Challenge.** This is not the format's open question, because `docs/20` already answers it: its
+prediction says `unattributed` "includes every `aisme declare` process's own loader opens"
+(`docs/20_plan_traza_de_referencia.md:267`). The recorder therefore deviates from the format. In
+`crates/aisme-agentsim/src/record.rs`, `attribute` walks from the action's own tgid:
+- a declaring process's own action matches either the ancestor rule (`d.tgid == current`, for a
+  start hook) or the sibling rule (for an end hook, whose tgid is not a start declaration);
+- `declarations` holds only start declarations, so the end hook (tgid 1068 in run 4) is unknown
+  to it as a declarer.
+
+The fix is one guard before the walk: an action whose **own** tgid declared anything, start or end,
+is the harness's and stays unattributed. Its descendants keep the ancestor rule, because "a process
+that declares and then forks" is what that rule is for, and no test uses an action of the
+declaring process itself.
+- **Harm today:** small, measured. One extra attributed action per tool call (run 4: 35 for 34).
+- **Bias:** optimistic.
+- **Falsified by:** run 4's shape giving 34 attributed, not 35.
+
+**2. Verification.** Safe: it can only move an action from attributed to unattributed, which is
+the direction `docs/20` prescribes. It never drops one, so totals are unchanged.
+
+**3. Implementation.** In `record.rs`:
+1. While collecting declarations, also collect `declarers: BTreeSet<u32>`, the tgid of **every**
+   `ToolCall` event, start and end.
+2. At the top of the per-action loop, an action whose `event.tgid` is in `declarers` gets
+   `Attribution::Unexplained` and bumps a `harness` count.
+3. `Summary` (or the recorder's printed summary, wherever `unattributed:` is printed) gains
+   `harness: H (the hooks' own actions, inside unattributed)`. The trace format does not change:
+   token 0, as `docs/20` says.
+
+**4. Tests.** New: `a_hooks_own_action_is_never_attributed`. A start declaration by 101 at 10 000,
+an open by 101 at 15 000, an open by its child 105 (`ppid` 101) at 16 000, an open by the end hook
+103 at 25 000, and the end declaration by 103 at 30 000:
+- 101's and 103's opens are unattributed, and `harness` is 2;
+- 105's open is attributed to the call by ancestry.
+
+The existing tests are unchanged and pass.
+
+**Acceptance:**
+- `cargo test -p aisme-agentsim hooks_own_action` reports 1 passed, and `cargo test -p
+  aisme-agentsim` passes.
+- Point 4's scenario tightens its verdict to `attributed == expected ≥ 1`, because more than the
+  tool's opens is now a misattribution. *Predicted:* `attributed: 34 of the tool's 34`.
+
+**5. Documentation.** The scenario's verdict comment; `docs/20` already states the rule. CHANGELOG
+*Fixed*.
+
 ## Point 24 — The standalone `--serve-ipc` daemon leaves its socket file behind
 
-**Estado:** PENDIENTE
+**Estado:** AMPLIADO
 
 **Emerged from the revision, not implemented.** Point 7 removes the daemon's own socket on the clean
 exit of `aisme-agentd --run`, after `SIGTERM` or `SIGINT` (`crates/aisme-agentd/src/main.rs`,
@@ -1030,9 +1355,47 @@ so this is not a deviation from it.
 - **Direction:** the same `stop_on_signals` and `remove_own_socket`, or drop the standalone mode if
   nothing uses it outside tests.
 
+**1. Challenge.** Measured: nothing runs the standalone mode. `--serve-ipc` appears with `--run` in
+every caller:
+- the tests (`crates/aisme-agentd/tests/stop.rs`, three times; `crates/aisme-cli/tests/session.rs:305`);
+- `xtask/src/latency.rs:327`;
+- the README (`:131`, `:309`);
+- the systemd unit (`deploy/systemd/aisme-agentd.service:20`);
+- the plan's own example (plan §F2, line 1658).
+
+The standalone branch (`crates/aisme-agentd/src/main.rs`, `if flag == "--serve-ipc"`) serves a
+control plane with no loop, no sensor and no WAL. Declarations it accepts go nowhere
+(`Declarations::new`, which has no destination), and a registered session would hand its listener
+to nobody. Teaching it to stop cleanly would maintain a mode nobody uses. Removing it is the lazy
+correct fix.
+- **Harm today:** small. A stale socket, and a mode that accepts declarations it cannot record.
+- **Bias:** optimistic. It answers `accepted` for nothing.
+- **Falsified by:** `aisme-agentd --serve-ipc <path>` without `--run` exiting with a usage error.
+
+**2. Verification.** Safe: no caller breaks (list above). `ipc::serve` stays, because its own test
+(`crates/aisme-agentd/src/ipc.rs`, the test that calls `serve(&server_path, …)`) drives the
+read-only surface directly.
+
+**3. Implementation.** In `crates/aisme-agentd/src/main.rs`:
+1. The standalone `--serve-ipc` branch is replaced by a refusal:
+   `--serve-ipc needs --run <wal-dir>: the control plane serves a running engine`, exit 1.
+2. The no-argument banner `ipc: ready — \`--serve-ipc <path>\` serves the control plane` names
+   `--run <wal-dir> --serve-ipc <path>`.
+3. In `crates/aisme-agentd/src/ipc.rs`, the comment on `Declarations` that calls a loopless control
+   plane "a real state (`--serve-ipc` alone)" says instead: the read-only `serve` surface, which its
+   tests drive.
+
+**4. Tests.** New, `crates/aisme-agentd/tests/stop.rs`:
+`serve_ipc_without_run_is_refused`. It runs the binary with `--serve-ipc <tmp>` alone and expects
+exit 1, the message, and no socket file created. **Acceptance:** `cargo test -p aisme-agentd --test
+stop serve_ipc_without_run` reports 1 passed, and `cargo test -p aisme-agentd` passes.
+
+**5. Documentation.** Point 7's text ("on the clean exit of `aisme-agentd --run`") becomes complete
+by construction. CHANGELOG *Changed*.
+
 ## Point 25 — Events the kernel drops are counted and never read
 
-**Estado:** PENDIENTE
+**Estado:** AMPLIADO
 
 **Emerged from the revision, not implemented. Recommended before point 11.** The BPF program
 counts in `AISME_DROPS` every event it could not deliver: a full ring buffer, a full in-flight map,
@@ -1049,6 +1412,77 @@ summary reports what was drained as if it were everything.
 - **Direction:** take `AISME_DROPS` from the loaded object (a `PerCpuArray`, summed over CPUs), and
   print `sensor: N event(s) dropped in the kernel` beside point 2's parent line. `seal-trace`, or
   the recording tool's `stop`, refuses or warns on a non-zero count.
+
+**1. Challenge.** Verified:
+- `AISME_DROPS` is a `PerCpuArray<u64>` of one entry (`crates/aisme-ebpf/src/main.rs`, its
+  `#[map]`).
+- `bump_drops` is called on a failed ring reserve, a failed in-flight insert and a failed parent
+  insert.
+- `crates/aisme-linux/src/sensor.rs` never takes the map; its only mention is in an error message
+  (`:363`).
+- `aya` 0.14 reads a per-CPU array from user space with `PerCpuArray::get(&0, 0)`, which returns
+  `PerCpuValues`, one value per CPU.
+
+The count must be read the way the parent counts are: through a handle the daemon keeps while the
+sensor itself moves into the engine (`SessionSensor`, the pattern point 2 used, because the `Sensor`
+trait is frozen). It is read once, at stop, so the hot loop never pays for it. It must reach the
+person who seals: a line in the run summary, and a refusal in the recording tool's `seal` when
+it is non-zero.
+- **Harm today:** possible and invisible. Bursts of a real session can fill an 819-event ring
+  behind a 17 ms fsync (point 20).
+- **Bias:** optimistic, rule 4's urgent direction.
+- **Falsified by:** a run summary that names the count.
+
+**2. Verification.**
+- **Safe:** the read happens at stop, from a map the daemon already owns.
+- **Refusing to seal:** the recording cannot be repeated. A non-zero count means that one recording
+  is not the complete reference, and saying so is the only honest outcome. Whether a small count
+  is acceptable is a decision for the owner then, with the number in hand. It is not taken in
+  advance.
+- **Shell parsing:** `rec.sh stop` prints `tail -3` of the daemon's log today. With the drops
+  line added, that would no longer include the `drained` line it is compared against. It greps the
+  lines it needs instead.
+
+**3. Implementation.**
+1. **`crates/aisme-linux/src/sensor.rs`:**
+   - `start` takes `AISME_DROPS` as `aya::maps::PerCpuArray<MapData, u64>`.
+   - `Loaded` keeps it as `DropsWatch(Arc<Mutex<PerCpuArray<MapData, u64>>>)`.
+   - `DropsWatch::total() -> Option<u64>` sums `get(&0, 0)`'s per-CPU values. `None` means the read
+     failed, which is not 0.
+   - `BpfSensor::drops() -> Option<DropsWatch>`, exported from `lib.rs`.
+2. **`crates/aisme-agentd/src/platform/mod.rs`:**
+   - `SessionSensor` gains a third Linux field for the `DropsWatch`, and `requested_sensor` passes
+     `bpf.drops()`.
+   - `parents_report` returns its line plus a second one:
+     `sensor: N event(s) dropped in the kernel (ring or map full)`, or
+     `sensor: the kernel's drop count could not be read` when `total()` is `None`.
+3. **`tools/reference-recording/rec.sh`:**
+   - `stop` replaces `tail -3` with
+     `grep -E '^(run: (stopped|final drain|[0-9]+ event)|sensor: )' "$REC/agentd.log"`.
+   - When the drop count is above 0, `stop` prints
+     `rec: N event(s) were dropped in the kernel; this recording is incomplete`.
+   - `seal` refuses (`die`) when the sensor ran (`SENSOR` is not `0`) and the log's drop line is
+     absent or above 0. With `SENSOR=0` there is no sensor to drop anything, so `seal` says so and
+     proceeds. The owner can still run `cargo xtask seal-trace` by hand after deciding.
+4. **`tests/scenarios/f0_asset02_attribution.sh`:** its `sensor:` line grep already prints the new
+   line.
+
+**4. Tests.**
+- New, `aisme-linux`: `per_cpu_drops_are_summed`, which checks the pure summing helper
+  (`fn sum_per_cpu(values: &[u64]) -> u64`, saturating). `DropsWatch::total` calls it. The map itself
+  cannot load on the host (`I-12`), so the load is the guest's.
+- Existing: `ParentCounts` and its tests are unchanged.
+
+**Acceptance:**
+- `cargo test -p aisme-linux per_cpu_drops` reports 1 passed.
+- Point 4's guest scenario prints `sensor: 0 event(s) dropped in the kernel (ring or map full)`.
+  *Predicted:* 0 for a session of under a hundred opens.
+- A dry run of `rec.sh` (`SENSOR=0`) reaches `seal`, which prints that no sensor ran and seals into
+  the dry run's directory. With the sensor, a drops line of 0 is required, and the guest scenario
+  above shows the line is written.
+
+**5. Documentation.** `tools/reference-recording/README.md`, *Reading `stop`*: the drops line must
+be 0, and `seal` refuses otherwise. CHANGELOG *Fixed*.
 
 ---
 
@@ -1073,6 +1507,20 @@ summary reports what was drained as if it were everything.
      its inputs.
 5. Point 20 (ADR first) and point 21 come after, and do not block point 11. Point 11 waits for
    step 4's PASS.
+6. **Third round, the points amplified on 2026-12-22 after the revision.**
+   - **Point 25 first**: it is recommended before point 11, because the one recording ADR-11
+     allows must be able to say whether it is complete.
+   - Then points 20, 21, 22, 23 and 24, which are independent. Points 13 and 15 are documentation
+     and tooling, and can go in the same run.
+   - Measurement batch, in guests, predicted before any is run: point 4's scenario on ubuntu-24.04
+     after 20, 21, 23 and 25, which must print:
+     - `run: longest tick` under 5 000 µs (point 20);
+     - `paths: 0 empty` (point 21);
+     - `attributed: 34 of the tool's 34` with the verdict at equality (point 23);
+     - `sensor: 0 event(s) dropped in the kernel` (point 25).
+
+     Also `tests/scenarios/f2_ws11_inferred_denial.sh` must still print `ws11: PASS` (point 21).
+   - Any line that misses its prediction names the point to reopen.
 
 ## Fallen claims, with their lesson
 

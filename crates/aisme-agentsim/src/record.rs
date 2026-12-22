@@ -409,6 +409,14 @@ pub fn from_events(events: &[RawEvent]) -> Recorded {
         trace.summary.bump(action);
     }
 
+    // **The WAL is not in time order, and the format is** (`docs/22` point 38).
+    // Several producers share it: a declaration is stamped when the control
+    // socket receives it and reaches the WAL a tick later than sensed opens that
+    // happened after it, and the ring is filled per CPU. Measured in attempt 5:
+    // 12 lines step back, by up to 3.25 ms. Entries are ordered by time here —
+    // a stable sort, so equal instants keep the recording's own order, and
+    // attribution, computed above per event, is unchanged.
+    trace.entries.sort_by_key(|entry| entry.t_offset_us);
     trace.summary.duration_us = trace.entries.last().map_or(0, |entry| entry.t_offset_us);
     Recorded {
         trace,
@@ -835,6 +843,40 @@ mod tests {
     /// a process whose parent an earlier event carried must not break the
     /// chain: read as a value, it cut `cat`'s link to the shell and left both of
     /// its opens unexplained.
+    /// **The trace is in time order even when the WAL is not** (`docs/22`
+    /// point 38): a declaration reaches the WAL after an open that happened
+    /// later, and the written trace still parses, with the attribution the
+    /// WAL order gave.
+    #[test]
+    fn entries_are_in_time_order_even_when_the_wal_is_not() {
+        let events = vec![
+            open(120, 100, 12_000, "/tool"),
+            declaration(101, 100, 10_000, 7),
+            ended(102, 100, 20_000, 7),
+        ];
+        let recorded = from_events(&events);
+        let offsets: Vec<u64> = recorded
+            .trace
+            .entries
+            .iter()
+            .map(|e| e.t_offset_us)
+            .collect();
+        assert!(offsets.windows(2).all(|w| w[0] <= w[1]), "{offsets:?}");
+        assert_eq!(
+            recorded.trace.summary.duration_us, 2,
+            "the latest entry, 12 000 ns from the start"
+        );
+        let text = crate::trace::write(&recorded.trace);
+        assert!(
+            crate::trace::parse(&text).is_ok(),
+            "the written trace does not parse back"
+        );
+        assert_ne!(
+            recorded.trace.entries[1].correlation_token, 0,
+            "the open after the declaration is still the call's"
+        );
+    }
+
     /// **A hook run through a shell still explains its tool** (`docs/22` point
     /// 28): Claude Code runs `sh -c '<hook>'`, so the declarer's parent is the
     /// hook shell and its grandparent the agent, and the tool's processes are

@@ -279,8 +279,8 @@ pub(crate) fn seal(
         (
             "produced_by",
             string(
-                "aisme run under aisme-agentd --run --sensor (ADR-10), with the declaration hook; \
-               sealed by cargo xtask seal-trace",
+                "aisme run under aisme-agentd --run --sensor (ADR-14, by ADR-11's mechanism), with \
+               the declaration hook; sealed by cargo xtask seal-trace",
             ),
         ),
         ("agent", string(&meta.agent)),

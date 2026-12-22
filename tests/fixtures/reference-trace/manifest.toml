@@ -8,10 +8,10 @@
 # fixture therefore hashes the empty string.
 # The one fixed, hashed input the CPU gate and the correlation gate share.
 #
-# The recording is NOT an F0 deliverable: `aisme run` is `F2.WS.08` and the trace
-# format is `F1.SIM.02`, so this file carries the schema and F0 leaves it empty.
-# `F0.ASSET.02` records it after `F2.WS.08` and before GATE F2, in observe-only
-# mode with no enforcement rule loaded, so recording perturbs nothing.
+# `F0.ASSET.02` records it after `F2.WS.08` (`aisme run`) and before GATE F2, in the
+# trace format `F1.SIM.02`, in observe-only mode with no enforcement rule loaded,
+# so recording perturbs nothing. The one recording ADR-14 permits is this file's
+# content; until it is sealed, the directory holds the schema only.
 
 schema = 1
 version = "0.0.0"

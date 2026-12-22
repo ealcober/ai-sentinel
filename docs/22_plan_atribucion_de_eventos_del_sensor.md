@@ -472,6 +472,28 @@ The owner moves the WAL aside as `discarded-4`, as attempts 1–3 were, on their
 never committed (`rec.sh start` refuses a non-empty `wal`). Once point 28 is implemented, it is
 re-processed offline as that point's acceptance.
 
+**A null load, 2026-12-22, pinned at `197e589`:** `start` and `stop` ran back to back, because they
+were pasted as one block, so there was no session. The output read `stopped by signal after 84
+tick(s)`, `0 event(s) drained`, `session: 0s`. By the definition ADR-14 inherits (a recording is a
+session the sensor observed **and** the recorder could attribute), this is not a recording. It is
+kept as `discarded-5`, a host sensor load of 84 ms recorded as such.
+
+**Attempt 5, 2026-12-22, pinned at `197e589`, under ADR-14.** `rec.sh stop`:
+- `65589 event(s) drained` and `WAL: 65589 lines`; 65 516 `FileOpen`, 73 `ToolCall`;
+- `0 without one`;
+- **`sensor: 0 event(s) dropped in the kernel`**, which is condition 3;
+- `run: longest tick 45858 µs` with a full batch, absorbed by the 4 MiB ring;
+- `run: resolver 314836 µs in 41422 kernel lookup(s), longest 5522 µs`, so the resolver is not
+  the stall;
+- `session: 252s`.
+
+Recovered: 38 tool calls, **14 774 attributed** (22.6 %), 7 963 ambiguous (parallel tool calls),
+438 harness, 8 819 agent, 2 background.
+
+The first `seal` failed: `OutOfOrder { line: 24059 }`. The WAL is not in time order, and the trace
+format is (point 38). A dry seal into a scratch directory then passed, with sha256 `52bba844…`.
+The fixture is the real `seal` of this WAL.
+
 **Procedure:** `tools/reference-recording/` as its README states: `pin`, `smoke`, `start`,
 `session`, `stop`, `seal`.
 
@@ -2251,6 +2273,77 @@ that the scenario fails when the ring cannot, so the drop check has never been s
 - **Direction:** a burst sized by count rather than by file type (`find /usr -xdev -type f`, the
   first 50 000), and a one-off canary run with the ring at 256 KiB, after the commit, that must
   print `dropped` above 0.
+
+## Point 37 — `rec.sh start` does not see a running daemon
+
+**Estado:** PENDIENTE
+
+**Emerged during attempt 5, not implemented.** A second `start` while the daemon was running said
+`wal already holds a recording` and printed the command that moves the WAL aside. Run, that
+command would have moved the live recording's WAL from under its daemon. `start` writes
+`$REC/daemon-up`, and `stop` removes it.
+- **Harm today:** none; it was not run.
+- **Bias:** destructive, if followed.
+- **Falsified by:** a second `start` naming the running daemon and refusing without the move
+  command.
+- **Direction:** check `daemon-up` (and that the daemon's socket answers) before the `wal` check,
+  and say "already started; run `session`".
+
+## Point 38 — The recorder wrote entries in WAL order, and the format requires time order
+
+**Estado:** IMPLEMENTADO
+
+**Emerged from attempt 5's first `seal`, blocking point 11.** `seal-trace` refused the trace it had
+just written: `OutOfOrder { line: 24059, t_offset_us: 5994192, previous_us: 5994195 }`.
+
+**1. Challenge.** Measured on attempt 5's WAL: 12 lines step back in time, by up to 3.25 ms.
+- 10 are a declaration after an open. A declaration is stamped when the control socket receives
+  it, and it reaches the WAL a tick after sensed opens that happened later.
+- 2 are opens. The ring is filled per CPU, and a deferred open is emitted at exit.
+
+The recorder pushed entries in WAL order, so the written trace failed the format's own parser.
+`duration_us`, taken from the last entry, could also miss the latest one. The fix is to sort the
+entries by time after attribution. The sort is stable, so equal instants keep the recording's
+order, and attribution, computed per event before the sort, is unchanged.
+- **Harm today:** yes. A real recording could not be sealed.
+- **Bias:** none on the data, which is a refusal.
+- **Falsified by:** a WAL out of time order whose written trace does not parse.
+
+**2. Verification.** Safe: an ordering of the output only.
+
+**3. Implementation.** `crates/aisme-agentsim/src/record.rs`, `from_events`:
+`trace.entries.sort_by_key(|entry| entry.t_offset_us)` before `duration_us`, with the measurement
+in its comment.
+
+**4. Tests.** New: `entries_are_in_time_order_even_when_the_wal_is_not`. An open precedes its
+declaration in the input; the entries come out ordered, `duration_us` is the latest, the written
+trace parses, and the open is still the call's. **Acceptance:** `cargo test -p aisme-agentsim
+time_order` reports 1 passed. A dry `seal-trace --out` of attempt 5's WAL passes:
+`65554 entries (38 tool calls) · attributed 14774 · ambiguous 7963 · unattributed 42779 · sha256
+52bba844c6efcaf9c5a3eb8e48872ffb85d840eb3433952d20b7243584e9087d`.
+
+**5. Documentation.** The comment at the sort. CHANGELOG *Fixed*.
+
+## Point 39 — The sealed manifest named ADR-10 and called the fixture empty
+
+**Estado:** IMPLEMENTADO
+
+**Emerged while reading attempt 5's dry-sealed manifest before publishing it.**
+- `xtask/src/seal.rs` writes `produced_by` with `(ADR-10)`.
+- The fixture's manifest template, `tests/fixtures/reference-trace/manifest.toml`, says the
+  recording is not an F0 deliverable and that "F0 leaves it empty".
+
+Neither is true of a sealed recording under ADR-14. **Implemented:** `produced_by` names ADR-14 (by
+ADR-11's mechanism), and the template's comment says when `F0.ASSET.02` records the fixture and that
+the directory holds the schema until it is sealed. The fixture's sha256 excludes `manifest.toml`,
+so it does not move: the dry seal gives `52bba844…` both before and after. `cargo test -p xtask
+seal`: 7 passed. `verify-docs`: PASS.
+
+**Privacy, checked on the dry-sealed trace before the real seal:**
+- the trace holds offsets, action kinds, hashes, tokens and the declared tool name (`Bash` 34,
+  `Read` 4);
+- `grep -cE "/|ealcober|home|@"` gives 0;
+- the manifest holds the agent, model, commit, duration and counts.
 ---
 
 ## Order and measurements

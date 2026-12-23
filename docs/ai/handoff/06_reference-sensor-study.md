@@ -1,0 +1,33 @@
+# Handoff — the open-sensor study and its measurement batch
+
+**Written 2026-12-23.** For whoever picks this up next, human or model. The order of work is
+[`docs/25`](../../25_plan_siguientes_pasos.md); this note is what the session left in flight and how
+to read it.
+
+## What the session did
+
+- Sealed `F0.ASSET.02` at version 1.0.0, and amplified `docs/22` points 35–37 and 40–43. The owner
+  chose remedy (A) for point 40.
+- Studied fourteen open projects, read-only, into `docs/23` and `docs/24`: 45 points, 22 and 23 per
+  file, numbered once across both.
+- Ran the measurement batch with `tools/sensor-study-batch/`. Its results and their predictions are
+  in `docs/24`'s measurement table, and five durable facts are in `docs/ai/memory/`:
+  `io-uring-skips-syscall-tracepoints`, `fmod-ret-denies-without-bpf-lsm`,
+  `a-forward-declared-key-has-no-size`, `a-foreign-abi-skips-the-trap`,
+  `trap-mode-refuses-directories`.
+
+## In flight
+
+**M6 in a guest** (`docs/25` step 1). The host run shows the bypass; the guest run on 6.8 is owed.
+The rebuilt script embeds a static probe (sha256 `5a98d31ec1573b15`); `build_m6_probe.sh --check`
+says whether the embedded bytes still match `m6_probe.c`.
+
+## Read before changing anything
+
+- **A harness under `--trap-openat` is a static binary,** never Python: Python cannot start there
+  (`trap-mode-refuses-directories`). M6's first guest run measured nothing for that reason.
+- **`aisme run` can be reproduced on the host for diagnosis.** It is Landlock and seccomp in user
+  space, with no BPF, as GATE F2's enforcement lines were run. Anything that loads BPF stays in a
+  guest (`I-12`).
+- **The reference repositories are not in the tree.** Each citation in `docs/23` and `docs/24`
+  carries its commit, so any of them can be cloned again at that commit to check it.

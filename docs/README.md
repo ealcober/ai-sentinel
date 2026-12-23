@@ -47,6 +47,7 @@ Each takes a skeleton of points to Challenge, Verification, Implementation, Test
 | [22_plan_atribucion_de_eventos_del_sensor.md](22_plan_atribucion_de_eventos_del_sensor.md) | Attributing sensor events: the clock and parent-process defects a full recording exposed, the guest proof that must precede the last host recording, and the public-repository secret review |
 | [23_plan_lecciones_de_sensores_de_referencia.md](23_plan_lecciones_de_sensores_de_referencia.md) | What fourteen open projects (sensors, scanners, agent sandboxes, eBPF tooling, a rule corpus) teach AISME, read to the line, part one: the sources and their licences, the study's question reformulated as five measurable ones (blind spots, identity, loss, trust, honest coverage), and points 1–22 |
 | [24_plan_lecciones_de_sensores_de_referencia_ii.md](24_plan_lecciones_de_sensores_de_referencia_ii.md) | The same study, part two: points 23–45 (surfaces and GUI, attribution after the fixture, two holes in today's escalate trap and its refusal of directory opens, the agent-configuration class, kernel integrity), the measurement batch with its scripts, the fallen claims and the register |
+| [25_plan_siguientes_pasos.md](25_plan_siguientes_pasos.md) | The order of work across the open plans after the reference trace and the open-sensor study: six steps, each with the plan that holds its reasoning, its command or skill, and who runs it |
 
 There is no `13`. It was a stub superseded before it was ever committed, and the gap is the honest
 record of a file that never existed here.

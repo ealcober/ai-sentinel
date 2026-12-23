@@ -371,6 +371,9 @@ or a new session in this distribution opened from Windows. A third option, the o
 
 ## Open, not blocking
 
+**The order of work across the open plans is [`docs/25`](../25_plan_siguientes_pasos.md)** (2026-12-23),
+with the session's handoff in `docs/ai/handoff/06_reference-sensor-study.md`.
+
 **`docs/23` and `docs/24` study fourteen open projects against this plan (2026-12-23).** 45 points,
 all `PENDIENTE`, none in F2's scope. The batch is measured, each against its prediction:
 - **M1, guest, 6.8: `GAP`.** An `io_uring` open reads a file in a session and the sensor records

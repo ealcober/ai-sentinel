@@ -177,7 +177,7 @@ remedy (A) for point 40 on 2026-12-23.
   opens an escalate-class path without asking, a non-native arch and the x32 bit are denied or
   trapped, never allowed. Which of the two is `challenge-ampliar`'s question, since the supervisor
   can read an i386 pointer but `ADDFD` must still hand back a descriptor (`I-28`).
-- **Measured 2026-12-23 (M6), on the host,** kernel 7.3.9-76070309 with `CONFIG_IA32_EMULATION=y`
+- **Measured 2026-12-23 (M6), on the host,** kernel 7.3 with `CONFIG_IA32_EMULATION=y`
   and the x32 ABI not built. `aisme run` is Landlock and seccomp in user space, with no BPF, as
   GATE F2's enforcement lines were run. Three sessions with `--trap-openat --escalate`, the opens made
   by `tools/sensor-study-batch/m6_probe.c` (sha256 `5a98d31ec1573b15`):
@@ -429,7 +429,7 @@ prints its own verdict:
 | M3 | **Measured 2026-12-23**, on the host, parsing only: the policy object under `aya-obj` 0.3.0 and 0.6.0 (`m3_parse/`) | written before the run: fails identically, because `type_size` is unchanged | **both `unexpected BTF type id 45`**; type 45 is a forward-declared key struct. An upgrade does not unblock `F2.WS.04` (point 16) |
 | M4 | The tracepoint offsets on each kernel | the verified constants | **baseline measured**: `cargo xtask vm probe` printed `MATCHES` for all five offsets on 5.4, 5.10 and 6.8 (2026-12-22, `vm/images/*.probe.log`, local). The comparison with a runtime reader waits for point 15's reader |
 | M5 | Boot-and-load of the eBPF object per kernel in an initramfs (point 17) | under 30 s per kernel | measured when point 17 is built, because the measurement is that build; aya's `test-distro` is where it starts |
-| M6 | Three `aisme run --trap-openat --escalate /tmp/m6-` sessions on ubuntu-24.04: a native `openat`, an i386 `open` through `int 0x80`, an x32 `openat` (`m6_compat_syscalls.sh`) | native `TRAPPED`; i386 `BYPASS`, since Ubuntu keeps IA32 emulation; x32 `n/a`, since Ubuntu does not build the x32 ABI | **First guest run, 2026-12-23: no verdict.** The Python harness cannot start under `--trap-openat` (point 45). **Rebuilt with a static probe and run on the host** (kernel 7.3.9, IA32 emulation on, x32 off; `aisme run` is user space only): native `TRAPPED`, **i386 `BYPASS`**, x32 `n/a`. Point 32 is a live hole; the guest run confirms it on 6.8 |
+| M6 | Three `aisme run --trap-openat --escalate /tmp/m6-` sessions on ubuntu-24.04: a native `openat`, an i386 `open` through `int 0x80`, an x32 `openat` (`m6_compat_syscalls.sh`) | native `TRAPPED`; i386 `BYPASS`, since Ubuntu keeps IA32 emulation; x32 `n/a`, since Ubuntu does not build the x32 ABI | **First guest run, 2026-12-23: no verdict.** The Python harness cannot start under `--trap-openat` (point 45). **Rebuilt with a static probe and run on the host** (kernel 7.3, IA32 emulation on, x32 off; `aisme run` is user space only): native `TRAPPED`, **i386 `BYPASS`**, x32 `n/a`. Point 32 is a live hole; the guest run confirms it on 6.8 |
 | M7 | A session's `socket(AF_VSOCK, …)` on a WSL2 guest (point 34) | succeeds, since no AISME hook names vsock | measured with `F3.EN.10`, which does not exist yet; until then point 34 is a design requirement |
 
 **Then, by area, each through `challenge-ampliar` in this order:**

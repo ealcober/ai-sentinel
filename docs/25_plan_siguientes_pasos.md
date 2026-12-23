@@ -1,0 +1,107 @@
+# Plan — next steps after the reference trace and the open-sensor study
+
+**Written 2026-12-23.** The order of work across the plans that are open, so that the next session
+starts from one list. It decides nothing new: each step names the plan that holds its reasoning, the
+command or skill that runs it, and who runs it. Each step carries an `Estado:` line, updated when it
+closes, so an interrupted session resumes at the first step that is not done.
+
+## Where things stand
+
+- **`F0.ASSET.02` is sealed**, version 1.0.0 (`tests/fixtures/reference-trace/`). The owner chose
+  remedy (A) for its 9.4 % optimistic bias (`docs/22` point 40). The offline re-derivation at 1.1.0
+  follows that point's implementation.
+- **`docs/23` and `docs/24` study fourteen open projects**: 45 points, all `PENDIENTE`. The measurement
+  batch has run:
+  - **M1:** a file opened through `io_uring` reaches no sensor event (point 1);
+  - **M2:** `fmod_ret` on `security_file_open` denies at L2 without a reboot on 5.10 and 6.8 (point 12);
+  - **M3:** `F2.WS.04`'s BTF blocker is a forward-declared key type, not the aya version (point 16);
+  - **M6, on the host:** an i386 `int 0x80` open bypasses the escalate trap of
+    `aisme run --trap-openat` (point 32). Its first harness found that trap mode refuses directory
+    opens (point 45).
+- **GATE F2 is still owed**: its own run is what closes the phase (STATE, *Next up*).
+
+## Open plans
+
+| Plan | States | What is left |
+|---|---|---|
+| `docs/20` | 10 `IMPLEMENTADO` | nothing |
+| `docs/21` | 2 `IMPLEMENTADO`, 5 `AMPLIADO` | points 3–6 are implemented as `docs/22` point 35; point 7 is already in `rec.sh` |
+| `docs/22` | 33 `AUDITADO`, 3 `IMPLEMENTADO`, 6 `AMPLIADO`, 1 `PENDIENTE` | implement 35, 36, 37, 40, 41, 42; amplify 43; audit 11, 38, 39 |
+| `docs/23` + `docs/24` | 45 `PENDIENTE` | amplify, holes in shipped code first |
+
+---
+
+## Step 1 — M6 in a guest
+
+**Estado:** PENDIENTE
+
+- **Why:** the host run shows the bypass on kernel 7.3. The guest run on 6.8 is the measurement of
+  record (`docs/24` point 32).
+- **Who:** the owner.
+- **Commands:**
+  ```bash
+  sh tools/sensor-study-batch/build_m6_probe.sh --check
+  cargo xtask vm run ubuntu-24.04 --with-dist -- "$(cat tools/sensor-study-batch/m6_compat_syscalls.sh)"
+  ```
+- **Predicted:** native `TRAPPED`, i386 `BYPASS`, x32 `n/a`.
+- **Then:** the agent records the result in `docs/24` point 32 and the measurement table.
+
+## Step 2 — Amplify the holes in shipped code: `docs/24` points 31, 32 and 45
+
+**Estado:** PENDIENTE
+
+- **Why:** they concern `aisme run --trap-openat`, which exists today. Point 31: `io_uring` skips the
+  trap. Point 32: a non-native ABI skips it. Point 45: trap mode refuses directory opens, so Python,
+  `ls` and `find` cannot run, and the README does not say so.
+- **Who:** the agent, with `/challenge-ampliar docs/24` points 31, 32, 45. Then
+  `/challenge-implementar`, a commit by the owner, and `/challenge-revision`.
+
+## Step 3 — Implement `docs/22`'s amplified points
+
+**Estado:** PENDIENTE
+
+- **What:** points 35 (`docs/21` points 3–6), 36 (the 4 KiB ring canary), 37 (`rec.sh start` sees a
+  running daemon), 41 (`rec.sh` refuses the host sensor once the fixture is sealed), 42
+  (`seal-trace --version`), and 40 (remedy (A): only children that sourced the tool's shell snapshot
+  are attributed), in that order, 40 after 42.
+- **Who:** the agent, with `/challenge-implementar docs/22`; the owner commits.
+- **Then, by the owner:** the guest measurements of points 36 and 40, and the offline re-derivation
+  at version 1.1.0, whose command and prediction (about 13 383 attributed, ±2 %) are in point 40.
+- **Also:** amplify `docs/22` point 43, the three calls with no end.
+
+## Step 4 — The ADR for `docs/23` point 12
+
+**Estado:** PENDIENTE
+
+- **Why:** M2 shows L2 can deny in the kernel without a reboot, which changes the tier model of plan
+  §2.2.1 and qualifies `H-16`.
+- **Before it:** two measurements in `docs/23` point 12: a static target that prints the errno it
+  receives, and a kernel built without `CONFIG_BPF_LSM` (`docs/24` register item 14).
+- **Who:** the agent writes it; the owner decides it, as for any ADR.
+
+## Step 5 — Amplify the rest of `docs/23` and `docs/24`
+
+**Estado:** PENDIENTE
+
+- **Order:** as `docs/24`'s *Order and measurements* gives it, after steps 2 and 4: blind spots and
+  loss; identity, with its ADR; enforcement and trust; surfaces and the GUI. Points 28–30 travel with
+  `docs/22`'s runs.
+- **Waiting on the owner:** the route for the agent-configuration class (`docs/14` point 4), to which
+  `docs/24` point 33 adds a fourth.
+- **Who:** the agent, with `/challenge-ampliar`.
+
+## Step 6 — Revisions to the seal, then GATE F2
+
+**Estado:** PENDIENTE
+
+- **What:** `/challenge-revision` of each plan until its seal (`docs/22` first), then GATE F2's own
+  run, whose output goes into STATE verbatim.
+- **Who:** the agent for the revisions; the owner runs the gate's guest lines.
+
+## Owed later, not in this order
+
+- M5, the initramfs kernel matrix, when `docs/23` point 17 is built.
+- M7, `AF_VSOCK` on WSL2, when `F3.EN.10` exists (`docs/24` point 34).
+- `F2.WS.04`'s key type: iterate on the host with `tools/sensor-study-batch/m3_parse/` before any
+  guest (`docs/23` point 16).
+- The host's 45 ms tick.

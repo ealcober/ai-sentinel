@@ -2241,16 +2241,17 @@ reports 2 passed, and `cargo xtask verify-docs` PASS.
 
 ## Point 35 — `docs/21`'s states lag what was done, and its blocker is measured
 
-**Estado:** BLOQUEO
+**Estado:** AMPLIADO
 
 **Done in this run:**
 - `docs/21` point 4 is `AMPLIADO`, with the measurement (in the ampliación run).
 - Points 1 and 2 are `IMPLEMENTADO`, with their evidence: ADR-11, and `SCOPES=(--scope /)` in
   `rec.sh`.
 
-**BLOQUEO:** points 3–7 of `docs/21` are that document's own plan. Implementing them is a separate
-execution, `/challenge-implementar docs/21`: one commit per run, per the working rules. This point
-closes when that run leaves no `docs/21` point `AMPLIADO`.
+**Resolved 2026-12-23, without a decision:** points 3–7 of `docs/21` are implemented as this
+point's implementation, inside the next `challenge-implementar` run on this plan. One run and one
+commit, instead of a second plan cycle for four documentation edits and one device rule. Section 6
+re-verifies each of them against today's tree.
 
 **1. Challenge.** Verified in `docs/21_challenge_ampliacion_scopes_de_la_grabacion.md`:
 - **Points 1 and 2 (`AMPLIADO`) were executed** by ADR-11 and `rec.sh`'s `--scope /`.
@@ -2279,9 +2280,68 @@ after its implementation run, and `cargo xtask verify-docs` PASS.
 
 **5. Documentation.** `docs/21` itself, and the plan row its point 3 names.
 
+**6. Second challenge, 2026-12-23, each `docs/21` point against today's tree.**
+- **Point 7 is already implemented**, by this plan's work on `rec.sh`:
+  - the summary reads a copy with the cursor removed (`tools/reference-recording/rec.sh:139`);
+  - it counts `outcome=Denied inferred` (`:144`);
+  - a `session` phase writes `started` and `stopped` around the session itself (`:105-117`).
+
+  It is marked `IMPLEMENTADO` with those lines as its evidence. Attempt 5's `wallclock_seconds =
+  252` is the session's.
+- **Point 4 is half implemented.** `README.md:153` already carries the recommended command, and the
+  97 figure is cited. Still missing: the `CLAUDE_CONFIG_DIR` remedy. The README says only that
+  *"under the set above the agent's global configuration is not saved"*.
+- **Point 3 holds unchanged:** `grep -c "refused no write it would otherwise make"
+  docs/01_phase5_implementation_plan.md` → 1, and `docs/20:143` still says *"the README's measured
+  `--scope` set"*.
+- **Point 5 holds, with moved line references:**
+  - `NON_STORAGE_DEVICES` is still `[&str; 6]` without `/dev/ptmx` (`landlock.rs:172`);
+  - `file_access` is at `:293`, not `:284`;
+  - the device loop is at `:252-261`.
+
+  The ruleset does not handle `LANDLOCK_ACCESS_FS_IOCTL_DEV` (`write_access_for`, `:136-155`, has
+  no such right), so `grantpt` and `unlockpt`, which are ioctls, are not affected by a scope.
+- **Point 6 holds:** `docs/design/02_aisme-run.md` §5 (`:79-86`) has no list of what any narrower
+  scope refuses.
+
+**7. Implementation, as point 35's:**
+1. `docs/21` point 3, under A, as written there: the plan's `F0.ASSET.02` row sentence and
+   `docs/20:143`.
+2. `docs/21` point 4, the remaining sentence only. In `README.md`, *"so under the set above the
+   agent's global configuration is not saved"* becomes *"so under the set above the agent's global
+   configuration is not saved, unless it is moved into `~/.claude`: copy it once with `cp
+   ~/.claude.json ~/.claude/.claude.json`, then run every session with `CLAUDE_CONFIG_DIR=~/.claude`
+   (measured on Claude Code 2.1.354, `docs/21` point 4)"*. The two command lines are shown in the
+   README's code block, below the `aisme run` line.
+3. `docs/21` point 5, as written there, with the line references of section 6. The README sentence
+   *"Pseudo-terminals are refused under any scope today … tracked as `docs/21` point 5"* becomes
+   *"Pseudo-terminals stay usable inside any scope (`script`, `ssh -t`, Python's `pty`)"*.
+4. `docs/21` point 6, as written there, in `docs/design/02_aisme-run.md` §5: a new paragraph after
+   the table, *"Refused by any scope narrower than `/`"*, with three bullets: thread names under
+   `/proc/self/task` (cosmetic), pressure-stall triggers (the agent loses memory-pressure
+   monitoring), GPU render nodes (no hardware acceleration). Each bullet gives the reason no
+   narrow rule admits the path.
+5. `docs/21` points 3–7 become `IMPLEMENTADO`, point 7 with section 6's evidence. `docs/21`'s
+   *Open blocks* list strikes its item 3.
+
+**8. Tests.** Those of `docs/21` point 5:
+`a_pseudo_terminal_can_be_allocated_and_the_scope_still_denies` is new, and
+`the_non_storage_devices_stay_writable_and_the_scope_still_denies` passes with `/dev/ptmx` in its
+loop. **Acceptance:**
+- `cargo test -p aisme-linux a_pseudo_terminal` → 1 passed;
+- `cargo test -p aisme-linux the_non_storage_devices` → 1 passed;
+- `grep -c "refused no write it would otherwise make" docs/01_phase5_implementation_plan.md` → 0;
+- `grep -c "CLAUDE_CONFIG_DIR" README.md` ≥ 1;
+- `grep -c "Estado:\*\* AMPLIADO" docs/21_challenge_ampliacion_scopes_de_la_grabacion.md` → 0;
+- `cargo xtask verify-docs` PASS.
+
+**9. Documentation.** README (*Monitor an agent*), `docs/design/02_aisme-run.md` §5, `docs/20:143`,
+the plan's `F0.ASSET.02` row, `docs/21`. CHANGELOG: *Fixed* for the pseudo-terminals, *Changed*
+for the README's config remedy.
+
 ## Point 36 — The guest burst does not stress the ring
 
-**Estado:** PENDIENTE
+**Estado:** AMPLIADO
 
 **Emerged from point 4's run 7, not implemented.** Point 29's burst
 (`find /usr/lib -xdev -type f -name '*.so*' … | head -z -n 20000 | xargs … cat`) produced 4 010 tool
@@ -2296,9 +2356,56 @@ that the scenario fails when the ring cannot, so the drop check has never been s
   first 50 000), and a one-off canary run with the ring at 256 KiB, after the commit, that must
   print `dropped` above 0.
 
+**1. Challenge.**
+- **The larger burst is not needed.** The claim it would test, that the 4 MiB ring holds a host's
+  load, is measured on the host itself. Attempt 5 drained 65 589 events with a 45 858 µs longest
+  tick, and dropped 0 (point 11). What the guest still lacks is one run in which the drop check
+  fails. A canary gives that, whatever the burst's size.
+- **256 KiB is too large for a reliable canary.** A ring record is the 320-byte `RawEvent`
+  (`RAW_EVENT_SIZE`, `event.rs:16`) plus an 8-byte header, so 256 KiB holds about 800. The guest's
+  longest tick was 3 801 µs (run 7). At that tick, 800 records are lost only if more than about
+  210 opens arrive per millisecond, which is the host's peak, not the guest's. **4 KiB**, one
+  page, holds 12 records: any burst of `xargs cat` overruns it in one tick. A ring buffer's size
+  must be a power of two and a multiple of the page size, so 4 096 is valid.
+- **The FAIL line misnames its cause.** Any failed condition prints *"declarations and sensed
+  actions did not meet"* (`tests/scenarios/f0_asset02_attribution.sh:190`), including drops, a
+  missing background child and a missing agent open. A canary that fails for the right reason
+  would read as a join failure.
+- **Harm today:** none. **Bias:** optimistic about the check's power. **Falsified by:** the canary
+  run printing `attribution: PASS`.
+
+**2. Verification.** Safe: the canary changes one constant, in a guest, after the commit, and
+`git checkout` restores it.
+
+**3. Implementation.**
+- The burst is kept as it is.
+- The scenario's `else` branch names each failed condition. A variable `WHY` collects, in order:
+  - `attributed $ATTRIBUTED of $EXPECTED`, when they differ;
+  - `$DROPPED dropped`, when not 0, or `drop count missing`, when absent;
+  - `no background child`, when `BACKGROUND` < 1;
+  - `no agent open`, when `AGENT` < 1;
+  - `no tool open expected`, when `EXPECTED` < 1.
+
+  The line becomes `echo "  attribution: FAIL - $WHY"`. The `PASS` condition is unchanged.
+- **The canary**, after the commit, by the owner:
+  1. `sed -i 's/with_byte_size(4 \* 1024 \* 1024, 0)/with_byte_size(4096, 0)/'
+     crates/aisme-ebpf/src/main.rs`;
+  2. `cargo xtask build-ebpf`;
+  3. the scenario on ubuntu-24.04;
+  4. `git checkout -- crates/aisme-ebpf/src/main.rs` and `cargo xtask build-ebpf` again.
+
+**4. Tests.** The scenario is the test. **Acceptance:**
+- `bash -n tests/scenarios/f0_asset02_attribution.sh` exits 0;
+- the scenario on ubuntu-24.04 still prints `attribution: PASS`;
+- the canary run prints `shapes: … dropped N` with N > 0 and `attribution: FAIL - … N dropped`;
+- after the restore, `git status --porcelain` is empty.
+
+**5. Documentation.** The scenario's header comment gains one sentence: the drop check is seen
+failing with a one-page ring (this point). CHANGELOG: none; it is a test.
+
 ## Point 37 — `rec.sh start` does not see a running daemon
 
-**Estado:** PENDIENTE
+**Estado:** AMPLIADO
 
 **Emerged during attempt 5, not implemented.** A second `start` while the daemon was running said
 `wal already holds a recording` and printed the command that moves the WAL aside. Run, that
@@ -2310,6 +2417,57 @@ command would have moved the live recording's WAL from under its daemon. `start`
   command.
 - **Direction:** check `daemon-up` (and that the daemon's socket answers) before the `wal` check,
   and say "already started; run `session`".
+
+**1. Challenge.**
+- `start` checks the `wal` directory first (`rec.sh:73-77`) and never reads `daemon-up`. That
+  marker is written at `:100` and removed by `stop` (`:123`).
+- `session` already tells a live daemon from a dead one, by `pgrep -f "$REC/a.sock"` (`:108`).
+- **The smallest fix is the same test, at the top of `start`:**
+  - a marker with a live daemon is *"already started"*;
+  - a marker with no daemon is a crashed run, whose hook may still be installed, so it says *"run
+    `stop`"*, which removes the hook.
+- **No test exists for `rec.sh`.** It cannot be exercised safely today, because `SETTINGS` is fixed
+  to the owner's real `~/.claude/settings.json` (`:27`). Point 41 needs the same test harness.
+
+**2. Verification.** Safe. Both branches refuse, and neither moves or deletes anything.
+
+**3. Implementation.**
+- `SETTINGS="${SETTINGS:-$HOME/.claude/settings.json}"`, and the comment above `REC` lists
+  `SETTINGS` among the dry-run overrides.
+- In `start`, after the `BIN` check and after point 41's check, before the `wal` check:
+
+  ```bash
+  if [ -f "$REC/daemon-up" ]; then
+    LIVE=$(pgrep -f "$REC/a.sock" | head -1)
+    [ -n "$LIVE" ] && die "a daemon is already recording into $REC/wal (pid $LIVE): run bash $0 session, or bash $0 stop"
+    die "$REC/daemon-up is left by a daemon that is gone, and the hook may still be installed: run bash $0 stop"
+  fi
+  ```
+- **New: `tools/reference-recording/selftest.sh`.** It needs no sudo and loads no BPF. It runs
+  `rec.sh` against a scratch `REC` and a scratch `SETTINGS` (`{}`), with `BIN` pointing at
+  `target/debug`. A fake `sudo` first in `PATH` prints `SUDO REACHED` and exits 99. Checks, each
+  printing `ok` or `FAIL`:
+  1. *Point 41:* `SENSOR=1 rec.sh start` exits 1, names ADR-14, prints no `SUDO REACHED`, and leaves
+     `SETTINGS` unchanged.
+  2. *Point 37:*
+     - `SENSOR=0 rec.sh start` serves;
+     - a second `start` exits 1, says `already recording`, and prints no `mv `;
+     - `rec.sh stop` restores `SETTINGS` to `{}` (compared with `jq -S .`).
+  3. *Point 37:* with `daemon-up` present and no daemon, `start` exits 1 and says `run bash`…`stop`.
+
+  It kills only daemons whose command line holds its own scratch `REC`. It prints `selftest: PASS`
+  and exits 0, or `selftest: FAIL` and exits 1. It builds with `cargo build -q -p aisme-agentd
+  -p aisme-cli` first.
+
+**4. Tests.** `selftest.sh` is the test. **Acceptance:** `bash tools/reference-recording/selftest.sh`
+prints three `ok` and `selftest: PASS`, and exits 0. Run before the change, check 2 fails. That is
+the reversal the revision repeats.
+
+**5. Documentation.** `tools/reference-recording/README.md`:
+- a *Self-test* section with the command, what it checks, its exit codes (0 pass, 1 fail), and
+  that it needs no sudo and loads no BPF;
+- the `start` description gains *"refuses while a daemon is recording, and after a crash points
+  to `stop`"*.
 
 ## Point 38 — The recorder wrote entries in WAL order, and the format requires time order
 
@@ -2368,7 +2526,7 @@ seal`: 7 passed. `verify-docs`: PASS.
 - the manifest holds the agent, model, commit, duration and counts.
 ## Point 40 — The in-flight rule can credit a call with a helper the agent spawns during it
 
-**Estado:** PENDIENTE
+**Estado:** BLOQUEO
 
 **Emerged while reading attempt 5's attribution before committing the fixture.** Point 28's rule
 gives an action to the single in-flight call when the agent's child it descends from was born at or
@@ -2397,7 +2555,248 @@ committed. The WAL stays on the owner's machine, so a corrected rule re-derives 
 and the manifest's `version` moves, as for condition 2. The full challenge-ampliar pass comes
 with the next run on this plan.
 
+**1. Challenge, measured 2026-12-23 without a wire change.**
+- **The wire cannot carry a command name today.** `RawEvent` has 15 reserved bytes
+  (`event.rs:165`), and `comm` is 16. Adding it is an L0 layout change and a `WIRE_VERSION` bump.
+  That is too much for a question the WAL can already answer.
+- **The WAL already identifies the tool's processes.** Claude Code's `Bash` tool runs each command
+  in a shell that first sources a snapshot under `~/.claude/shell-snapshots/`. A helper does not.
+  Measured on attempt 5's WAL with a read-only script, over the agent's direct children whose
+  first open falls in a call window (harness excluded):
+  - **36 children source a snapshot**, with 21 211 opens. That is one per `Bash` call (34), plus
+    two calls that started a second shell. **No child born outside a window sources one** (0).
+  - **40 children never do**, with 1 526 opens: 1 391 with one call in flight, so attributed today,
+    and 135 with several, so ambiguous. Their largest are 190 and 185 opens, then a run of 45s,
+    which is a helper repeated with the same shape. Their paths are Claude Code's
+    `/tmp/claude-<uid>/` (750), the repository (about 370) and the loader's (about 180).
+- **The bias is therefore measured, not bounded: 1 391 of the 14 774 attributed (9.4 %)** come from
+  children with no evidence of being the tool's. That is well under the rate-based ceiling of
+  about 3 000 above, and still optimistic. It is the error `F0.ASSET.02` row (`:1373`) refuses in
+  a ground truth.
+- **Two remedies:**
+  - **(A), recommended.** The in-flight rule also requires evidence: the agent's child must have
+    sourced the tool's shell snapshot somewhere in its subtree. A child born during a call without
+    it is a new class, `unconfirmed`, counted apart and never attributed. This moves the error to
+    the conservative side: an unconfirmed tool process is visible as unattributed, while a helper
+    counted as the tool's is not (`record.rs`'s own principle).
+  - **(B)** Keep the rule, and state the 9.4 % in the manifest and the plan row beside
+    `attributed`. The correlation gate then scores against a ground truth known to be about 9 %
+    optimistic, in the direction its correlator would share.
+- **Cost of (A):**
+  - **The marker is Claude Code's.** Another agent needs its own, and the constant says so. The
+    reference trace is a Claude Code session, and so is every recording `rec.sh` makes.
+  - **If Claude Code moves the snapshot, the failure is loud.** Every `Bash` child becomes
+    unconfirmed, `attributed` falls to 0, and `seal-trace` refuses a trace with nothing attributed
+    (plan `seal-trace` row (`:3876`)).
+  - **The guest scenario gains the marker,** in point 29's agent, and a helper child.
+- **Falsified by:** the re-derived trace (point 42's version 1.1.0) attributing fewer than 13 000,
+  or more than 13 700. That would mean the script's split and the recorder's rule disagree, and the
+  difference is read before sealing.
+- **Finer rules, measured 2026-12-23** on the same WAL. The script reproduces today's 14 774
+  attributed, 7 963 ambiguous and 2 background exactly. Its figures are the same whichever way it
+  pairs ends with starts, first-in-first-out or last-in-first-out, because the text dump lacks the
+  `toolcall_id`:
+  - **Owning a confirmed shell by its birth adds 0.** The rule tried: a shell born while exactly
+    one `Bash` call was open belongs to that call, even beside a `Read`, which spawns no process.
+    It yields the same 13 383 as (A). All 7 828 ambiguous opens of confirmed shells come from
+    shells born while another `Bash` call was open, so they are parallel `Bash` calls.
+  - **Parallel `Bash` calls stay ambiguous.** Nothing on the wire links a declaration to its shell:
+    no command line, and `execs = 0` in the fixture. Pairing by spawn order would be a guess in the
+    optimistic direction. Tagging the command through the hook (`updatedInput`) would modify the
+    observed agent, which `H-06` forbids.
+  - **The 40 helpers are Claude Code's own `git` queries.** Their most opened names are `HEAD`,
+    `config`, `.gitignore`, `exclude` and `attributes`. They are born from 10.5 ms to 27 s after the
+    call's start, median 1.6 s, which is not the command's shape.
+  - **(A) also contains point 43.** After the last moment with no call open (171.5 s), 204 helper
+    opens are attributed only because three calls never close. Under (A) they are unconfirmed. The
+    3 051 confirmed opens after that moment belong to the single call open from 185.5 s to 198.5 s.
+
+**2. Verification.** (A) is safe, testable and conservative. (B) is clear but leaves a known
+optimistic error in a published ground truth.
+
+**BLOQUEO:** the owner decides between (A) and (B). The choice changes how the published fixture
+defines its ground truth, and the fixture has an audience outside this repository. **Recommended:
+(A).** Its cost is one Claude Code-specific constant, and it fails loudly. (B) publishes an error
+in the direction this project treats as urgent.
+
+**3. Implementation, under (A).**
+- `crates/aisme-agentsim/src/record.rs`:
+  - `const TOOL_SHELL_MARKER: &str = "/.claude/shell-snapshots/";` with a `ponytail:` comment:
+    Claude Code's Bash tool sources a snapshot from there; another agent needs its own marker; if
+    the path moves, `attributed` falls to 0 and `seal-trace` refuses, so the failure is loud.
+  - `Known` gains `confirmed: HashSet<u32>`, the agent's children whose subtree opened a path
+    containing the marker. It is filled in one pass over the `FileOpen` events, before
+    attribution, with the same walk to the agent's child that `attribute` uses (factored into one
+    `fn agent_child(tgid, &Known) -> Option<u32>`, so the two cannot disagree).
+  - In `attribute`, after `under_agent` is established and before the in-flight match: a child not
+    in `confirmed` returns `Attribution::Unconfirmed`. Ambiguity is decided only among confirmed
+    children.
+  - `Attribution::Unconfirmed` is counted in `unattributed` and in `Tally::unconfirmed`, and
+    `Recorded` gains `unconfirmed: u32`.
+- `crates/aisme-agentsim/src/main.rs`: `unconfirmed: N (agent children born during a call that
+  never sourced the tool's shell snapshot, inside unattributed)`.
+- `tests/scenarios/f0_asset02_attribution.sh`, point 29's agent:
+  - the scenario writes `$HOME/.claude/shell-snapshots/snapshot-scenario.sh` (one comment line);
+  - the tool's shell sources it first: `. "$HOME/.claude/shell-snapshots/snapshot-scenario.sh";`
+    before `echo $$ > tool.pid`;
+  - during the call, the agent also spawns a helper, `sh -c 'cat /etc/hostname >/dev/null'`,
+    with no snapshot;
+  - the summary parses `unconfirmed:`, and PASS also needs `unconfirmed` ≥ 1, with `attributed`
+    still equal to the tool's own opens;
+  - `WHY` (point 36) gains `no unconfirmed helper`.
+- **Re-derivation, by the owner, offline,** after point 42:
+  `cargo xtask seal-trace ~/.local/share/aisme-rec/wal --agent "Claude Code 2.1.356" --model opus
+  --wallclock 252 --commit 197e589aee9c06ccba9d24084270267c6baaadb3 --version 1.1.0`.
+  It does not go through `rec.sh seal`, which would read today's `claude --version`.
+  - **Predicted:** about 13 383 attributed, 7 828 ambiguous and 44 305 unattributed, of which about
+    1 526 are unconfirmed, within ±2 %.
+  - **Outside ±2 %:** the script and the rule differ, and the difference is read before
+    committing.
+
+**4. Tests, under (A).**
+- Changed: every `record.rs` test whose tool child is attributed through the agent rule gains one
+  `FileOpen` of `/home/u/.claude/shell-snapshots/s.sh` in that child's subtree, before its other
+  opens. At least `a_hook_run_through_a_shell_is_attributed`; the implementer finds the rest by
+  running the module.
+- New:
+  - `a_child_born_during_a_call_without_the_tool_marker_is_unconfirmed`: two children born during
+    one call, one sourcing the marker; only the marked one's opens carry the token, and the other's
+    count as `unconfirmed`.
+  - `the_marker_in_a_grandchild_confirms_its_agent_child`: the marker opened by the tool shell's
+    child confirms the shell.
+- **Acceptance:**
+  - `cargo test -p aisme-agentsim` passes, with the two new tests;
+  - the guest scenario on ubuntu-24.04 prints `unconfirmed: N` with N ≥ 1 and `attribution: PASS`;
+  - the offline re-derivation lands within the prediction, and `cargo xtask verify-docs` reports
+    `v1.1.0 · sha256 matches`.
+
+**5. Documentation, under (A).**
+- The plan's `F0.ASSET.02` row: the in-flight clause gains *"and whose subtree sourced the agent's
+  tool shell snapshot (for Claude Code, `~/.claude/shell-snapshots/`); a child born during a call
+  without it is counted as unconfirmed"*. The sealed figures move to version 1.1.0's.
+- `record.rs`'s module doc, the same sentence.
+- STATE's Done row for `F0.ASSET.02`: the 1.1.0 figures, and *"open on it"* removed.
+- CHANGELOG: *Changed*, one line.
+
+**Under (B):** the plan row and the manifest's comment state *"of `attributed`, up to 1 391
+(9.4 %) come from agent children with no evidence of being the tool's (`docs/22` point 40)"*.
+Nothing else changes.
+
+## Point 41 — `rec.sh` still loads the sensor on the host after ADR-14 is spent
+
+**Estado:** AMPLIADO
+
+**1. Challenge.**
+- ADR-14 is spent (its status line), and says *"No attempt 6. A further failure needs a new ADR"*.
+  `I-12` names it as the last of the exception's three ADRs (`docs/ai/invariants.md`).
+- `rec.sh start` with its default `SENSOR=1` still runs `sudo setpriv … aisme-agentd --sensor`
+  (`rec.sh:92-94`) once the `wal` is moved aside. Its own refusal message still says *"ADR-14
+  permits one more"* (`:75`).
+- **Harm today:** none; nobody ran it.
+- **Bias:** compliance. The exception creeps by a script that still permits it, which is the risk
+  ADR-14 names first.
+- **Falsified by:** `SENSOR=1 rec.sh start` refusing on a sealed fixture before it reaches `sudo`.
+
+**2. Verification.** Safe. The refusal comes before any side effect. `SENSOR=0` dry runs, which
+load no BPF, keep working.
+
+**3. Implementation.**
+- In `start`, first after the `BIN` check, when `SENSOR=1`, read `entry_count` from
+  `$REPO/tests/fixtures/reference-trace/manifest.toml` with `sed -n 's/^entry_count = \([0-9]*\).*/\1/p'`.
+  - **Empty** (unreadable) → `die "cannot read the fixture's entry_count; not loading the sensor"`.
+    An absent value is not read as 0 (general rule 9).
+  - **Above 0** → `die "the reference trace is sealed and ADR-14 is spent: a further host sensor
+    load needs a new ADR (I-12). SENSOR=0 runs without the sensor."`
+- The `wal` refusal (`:75`) drops *"and ADR-14 permits one more"*. It reads *"… already holds a
+  recording. Move it aside first:"*.
+- The header comment (`:2-3`) gains: *"ADR-14 is spent (2026-12-22): `start` refuses the sensor
+  once the fixture is sealed; `SENSOR=0` dry runs remain."*
+
+**4. Tests.** Check 1 of `tools/reference-recording/selftest.sh` (point 37). **Acceptance:** that
+check prints `ok`, and `selftest: PASS`.
+
+**5. Documentation.** `tools/reference-recording/README.md`: one sentence under `start`, the
+refusal and its reason. ADR-14: no change, the script now enforces what it says.
+
+## Point 42 — `seal-trace` writes version 1.0.0 whatever the fixture held
+
+**Estado:** AMPLIADO
+
+**1. Challenge.**
+- `seal` writes `("version", string("1.0.0"))` unconditionally (`xtask/src/seal.rs:276`), and
+  overwrites `trace.txt` without reading what the directory holds (`:266`).
+- A second seal into the fixture, with different content, keeps version 1.0.0 and passes
+  `verify-docs`, because the hash is rewritten with it. `assets.rs:4-5` names that as the reason
+  manifests exist: *"an unversioned corpus edit can turn a red build green"*.
+- Point 40's re-derivation needs exactly that second seal.
+- **Harm today:** none; one seal.
+- **Bias:** optimistic. A changed ground truth looks like the certified one.
+- **Falsified by:** a reseal without a higher version being refused, with the fixture untouched.
+
+**2. Verification.** Safe. The check runs before any write.
+
+**3. Implementation.**
+- `parse` accepts `--version <x.y.z>`: three dot-separated unsigned integers, or a usage error.
+  `Meta` gains `version: Option<String>`. The usage string adds `[--version <x.y.z>]`.
+- In `seal`, before `std::fs::write(dir.join("trace.txt"), …)`:
+  1. `crate::assets::read(dir)`;
+  2. **when its `entry_count` > 0**, the directory is sealed:
+     - with no `--version`, `Err("the fixture is sealed at v{current}; a reseal names --version
+       above it")`;
+     - with a version not strictly above `current` (compared as a `(u64, u64, u64)` tuple),
+       `Err("--version {v} is not above the sealed v{current}")`;
+  3. the version written is `--version`'s, or `"1.0.0"` for a first seal.
+- `rec.sh seal` is unchanged: on the sealed fixture it is refused by this check, which is the
+  intended default.
+
+**4. Tests**, in `seal.rs`'s module:
+- `a_sealed_directory_is_not_resealed_without_a_higher_version`:
+  - seal into a scratch directory;
+  - seal again with no version: `Err`, and `trace.txt`'s bytes unchanged;
+  - with `1.0.0`: `Err`;
+  - with `1.1.0`: `Ok`, and the manifest reads `version = "1.1.0"`.
+- `a_version_must_have_three_numbers`: `parse` refuses `--version 1.1` and `--version 1.x.0`.
+
+**Acceptance:** `cargo test -p xtask seal` passes with 9 tests (7 + 2); `cargo xtask verify-docs`
+PASS.
+
+**5. Documentation.**
+- The plan's `seal-trace` row (`:3876`) gains: *"a sealed directory is resealed only with
+  `--version` above its own"*.
+- CHANGELOG: *Changed*, one line.
+
 ---
+
+## Point 43 — Three of attempt 5's calls have no end, and the recorder reads them as still running
+
+**Estado:** PENDIENTE
+
+**Emerged 2026-12-23 while measuring point 40's finer rules.** Attempt 5's WAL holds 38 starts and
+35 ends (73 `ToolCall` events). The hook subscribes to all four end events
+(`deploy/hooks/aisme-hooks.json`: `PostToolUse`, `PostToolUseFailure`, `PermissionDenied`,
+`PostToolBatch`), so a failed or denied call is not the cause. After the last moment with no call
+open (171.5 s), five calls start (185.5, 198.5, 201.5, 203.1 and 224.8 s) and two end (both at
+203.2 s). `in_flight_from` (`record.rs:476`) therefore never returns to zero for the last 80 s of
+the session.
+
+- **Harm today:** three effects, each measured or bounded by point 40's script:
+  - 204 helper opens are attributed in that stretch, inside point 40's 1 391. This is optimistic,
+    and (A) removes it;
+  - every action after 198.5 s is tangled, so ambiguous rather than attributed. This is
+    conservative;
+  - idle activity after a call's real end reads as in flight, so it is background rather than
+    unexplained. Both carry token 0, so this is neutral for the counts.
+- **Absence read as a value:** a call with no end is treated as running until the recording
+  stops, and nothing in the recorder's summary or the manifest says how many there were.
+- **Falsified by:** a cause found for the three missing ends that is not the harness, such as a
+  declaration lost between `aisme declare` and the daemon. `crates/aisme-cli/src/declare.rs`
+  returns 0 without a word on three paths:
+  - the socket refuses (`:79-83`);
+  - the write fails or exceeds its 100 ms budget (`:95-106`);
+  - the daemon answers `rate_limited`, which is read and not obeyed (`:107-111`).
+- **To amplify:** the cause, which the next session can measure in a guest by interrupting a call
+  with Esc and stopping the daemon with a call in flight. Then the remedy, which at minimum is an
+  `unclosed: N` line in the recorder's summary and the manifest.
 
 ## Order and measurements
 
@@ -2445,6 +2844,18 @@ with the next run on this plan.
      - point 29's scenario: `attribution: PASS`, 0 drops, `background ≥ 1`, `agent ≥ 1`;
      - debian-11 `--load-sensor` accepted.
    - Then attempt 5, if point 31 is granted.
+
+8. **Fifth round, after the fixture, amplified 2026-12-23:**
+   - **Points 35, 36, 37, 41 and 42 in one `challenge-implementar` run.** They are independent,
+     except that 37 and 41 both edit `start` (41's check first) and share `selftest.sh`.
+   - **Point 40 waits for the owner's choice.** Under (A) it goes in the same run if decided
+     first, after 42, because its re-derivation needs `--version`.
+   - **Point 43 is PENDIENTE** and needs a `challenge-ampliar` pass, with its guest measurement,
+     before it is implemented. It does not block the others.
+   - Measurements, predicted above, after the commit:
+     - point 36's canary in a guest (FAIL naming the drops);
+     - the scenario on ubuntu-24.04 (PASS, and `unconfirmed` ≥ 1 under (A));
+     - under (A), the owner's offline re-derivation (about 13 383 attributed, ±2 %).
 
 ## Fallen claims, with their lesson
 
@@ -2513,11 +2924,21 @@ with the next run on this plan.
 - That an MCP server's work during an MCP tool call cannot be told apart from its own (point 28's
   `background` class). It is a reasoned limit, not measured on a session with MCP tool calls.
 - ~~Whether GitHub's *non-provider patterns* scanning is free for a public repository (point 9).~~ **Not confirmed** by GitHub's documentation, and so treated as not free; point 9 covers the patterns locally.
-- That Claude Code spawns no helper during a `Bash` call whose opens point 28's rule credits to
-  the call (point 40). Bounded, not measured: at most about 3 000 of the 14 774 at the idle rate,
-  and 0 in the 4 `Read` windows.
-- That no consumer of `ts_ns` reads it as epoch time (point 1). The `grep` in point 1's
-  verification settles it before the change.
+- ~~That Claude Code spawns no helper during a `Bash` call whose opens point 28's rule credits to
+  the call (point 40).~~ **Measured** (point 40): 1 391 of the 14 774 come from agent children
+  that never sourced the tool's shell snapshot.
+- That every agent child sourcing `~/.claude/shell-snapshots/` is a `Bash` tool's shell, and no
+  helper does (point 40's marker). It fits attempt 5: 36 such children, all in call windows, for
+  34 `Bash` calls. Not confirmed from Claude Code's source.
+- Why three of attempt 5's calls have no end (point 43): an interrupted call firing no end hook, a
+  call still running at `stop`, or a declaration lost on one of `declare.rs`'s silent paths. None
+  is measured.
+- That Claude Code's `Grep` and `Glob` tools spawn their search process directly, with no shell
+  snapshot, so that under point 40's (A) their work would count as unconfirmed. Attempt 5 has no
+  such call, so the fixture is not affected. Not confirmed from Claude Code's source.
+- ~~That no consumer of `ts_ns` reads it as epoch time (point 1).~~ **Checked** in point 1's
+  implementation: `record.rs` compares relative times, `forensicd` prints the raw value, `ring.rs`
+  stamps a gap.
 
 ---
 

@@ -371,6 +371,15 @@ or a new session in this distribution opened from Windows. A third option, the o
 
 ## Open, not blocking
 
+**`docs/23` studies six open sensors against this plan (2026-12-23).** Thirty points, all
+`PENDIENTE`, none in F2's scope: blind spots (`io_uring`, module loads, LSM-function observation at
+L2), process identity by the leader's start time, per-family rings and gaps written into the WAL,
+runtime offsets from tracefs and BTF, input trust and signed artifacts, a single capability table
+behind every surface, and Tauri hardening for `F8.UI.01`. Five guest measurements come first, each
+predicted in advance (M1–M5). Two can change the architecture, each through an ADR: whether
+`fmod_ret` denies at L2 without a reboot (point 12), and whether an aya upgrade unblocks
+`F2.WS.04` (point 16).
+
 **What an agent can write under each supervision mode, measured** for the README's *Monitor an
 agent*: `--trap-openat` refused a write inside the scope and a write to `/dev/null`; scope-only
 wrote inside the scope and to `/dev/null`, refused the agent's own state directory, and wrote there

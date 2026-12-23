@@ -45,6 +45,7 @@ Each takes a skeleton of points to Challenge, Verification, Implementation, Test
 | [20_plan_traza_de_referencia.md](20_plan_traza_de_referencia.md) | The reference-trace recording (`F0.ASSET.02`) from today's tree: ten points, two of them silent failures nobody had measured |
 | [21_challenge_ampliacion_scopes_de_la_grabacion.md](21_challenge_ampliacion_scopes_de_la_grabacion.md) | The write scopes of the reference recording, amplified from its first attempt's 145 inferred denials: which set the fixture needs, which a user needs, and why they differ |
 | [22_plan_atribucion_de_eventos_del_sensor.md](22_plan_atribucion_de_eventos_del_sensor.md) | Attributing sensor events: the clock and parent-process defects a full recording exposed, the guest proof that must precede the last host recording, and the public-repository secret review |
+| [23_plan_lecciones_de_sensores_de_referencia.md](23_plan_lecciones_de_sensores_de_referencia.md) | What six open sensors (yara-x, kunai, rustinel, Sanctum, tetragon, ClamAV) teach AISME, read to the line: the study's question reformulated as five measurable ones (blind spots, identity, loss, trust, honest coverage), thirty points to amplify, a measurement batch predicted in advance, and the claims that fell |
 
 There is no `13`. It was a stub superseded before it was ever committed, and the gap is the honest
 record of a file that never existed here.

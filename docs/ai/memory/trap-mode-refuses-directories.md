@@ -1,12 +1,12 @@
 ---
 name: trap-mode-refuses-directories
-description: Under `aisme run --trap-openat` the supervisor refuses read-only directory opens, so Python, ls and find cannot run there; use a static probe for any harness
+description: A harness under `aisme run --trap-openat` checks its control arm first and uses a static probe; trap mode refused directory opens once, and Python could not start
 type: domain
 ---
 
-The supervisor reproduces one shape of `openat` and refuses every other, naming the flag
-(`crates/aisme-linux/src/seccomp.rs`, `reproducible`). `O_DIRECTORY` is refused even read-only.
-Measured on the host on 2026-12-23:
+The supervisor reproduces the open flags in an allowlist and refuses every other bit, naming the
+flag (`crates/aisme-linux/src/seccomp.rs`, `reproducible`). A read-only `O_DIRECTORY` open is in the
+allowlist (`docs/24` point 45). When it was refused, measured on the host on 2026-12-23:
 
 | Command under `--trap-openat` | Result |
 |---|---|
@@ -15,8 +15,9 @@ Measured on the host on 2026-12-23:
 | `find /etc/ssl -maxdepth 1` | exit 1, one `O_DIRECTORY` denial |
 | `python3 -I -c pass` | exit 1, `Fatal Python error: Failed to import encodings module` |
 
-Python's importer lists directories, so it cannot start. A redirect such as `> /dev/null` inside the
-session also fails, because every write is refused.
+Python's importer lists directories, so it could not start. With directories reproduced, the same
+commands exit 0. A redirect such as `> /dev/null` inside the session still fails, because every
+write is refused, and so does an open of a FIFO (`docs/24` point 48).
 
 **Why it matters:** a harness written in Python fails in every arm, the control included, and
 prints denials that look like the thing being measured. `docs/24` M6's first guest run printed three
@@ -29,6 +30,6 @@ verdicts that measured nothing for this reason.
   failed, not the thing under test.
 - `aisme run` is Landlock and seccomp in user space, with no BPF, so it can be reproduced on the
   host for diagnosis, as GATE F2's enforcement lines were.
-- The remedy is `docs/24` point 45.
+- Trap mode runs native 64-bit programs only (`a-foreign-abi-skips-the-trap`).
 
 **Source:** `docs/24` point 45, measured on the host 2026-12-23

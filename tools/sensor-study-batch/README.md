@@ -79,7 +79,7 @@ because aya-obj 0.6 declares `rust-version` 1.98, and the repository pins 1.97.1
 | M1 | `GAP`: the `io_uring` open read the file, and the sensor recorded nothing for it. `COVERED`: the sensor recorded it. `SKIP`: `io_uring` is unavailable, or its open failed. `FAIL`: the control open was not sensed. |
 | M2 | `DENIES`: `m2-target` refused while attached, `cat` not, and both read again once detached. `LOADS, DOES NOT DENY`. `REFUSED at load` or `REFUSED at attach`, with errno and the verifier's last lines. `INCONCLUSIVE`: a control failed. |
 | M3 | one line per aya-obj version: `parsed`, with its maps, or `ERROR` with the full error chain |
-| M6 | the native control first: `TRAPPED` (the supervisor was asked) or not. When it is not, i386 and x32 are `INCONCLUSIVE`, because the harness failed, not the ABI. Otherwise one line per ABI: `TRAPPED`, `BYPASS` (a descriptor with 0 asked), `n/a` (the kernel refused the ABI), `CRASHED` (no result line) |
+| M6 | the native control first: `TRAPPED` (the supervisor was asked) or not. When it is not, i386 and x32 are `INCONCLUSIVE`, because the harness failed, not the ABI. Otherwise one line per ABI: `TRAPPED`, `BYPASS` (a descriptor with 0 asked), `REFUSED` (a negative `res`: the filter or the kernel refused the ABI), `CRASHED` (no result line) |
 
 ## Exit codes
 

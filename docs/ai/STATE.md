@@ -374,8 +374,9 @@ or a new session in this distribution opened from Windows. A third option, the o
 **The order of work across the open plans is [`docs/25`](../25_plan_siguientes_pasos.md)** (2026-12-23),
 with the session's handoff in `docs/ai/handoff/06_reference-sensor-study.md`.
 
-**`docs/23` and `docs/24` study fourteen open projects against this plan (2026-12-23).** 45 points,
-all `PENDIENTE`, none in F2's scope. The batch is measured, each against its prediction:
+**`docs/23` and `docs/24` study fourteen open projects against this plan (2026-12-23).** 51 points,
+none in F2's scope except the trap's own fixes: points 31, 32 and 45–50 are implemented, the rest
+`PENDIENTE`. The batch is measured, each against its prediction:
 - **M1, guest, 6.8: `GAP`.** An `io_uring` open reads a file in a session and the sensor records
   nothing (point 1; point 2 is the remedy).
 - **M2, guest: `fmod_ret` on `security_file_open` denies on 6.8 and 5.10** without `bpf` in the
@@ -383,12 +384,18 @@ all `PENDIENTE`, none in F2's scope. The batch is measured, each against its pre
   ADR, which qualifies `H-16`.
 - **M3, host: `F2.WS.04`'s `unexpected BTF type id 45` is a forward-declared LPM key** in the policy
   object; aya-obj 0.6 fails on it as 0.3.0 does (point 16).
-- **M6, host: the escalate trap of `aisme run --trap-openat` is bypassed by an i386 `int 0x80`
-  open** (point 32); the guest run on 6.8 is owed.
-- **M8, host: the same trap is bypassed by `creat` and `io_uring`, ignores `O_NOFOLLOW`, and hangs on a
-  FIFO** (points 31, 47, 48, 49). Points 31, 32 and 45–49 are amplified and are `docs/25`'s step 2. Its first harness found point 45: trap mode
-  refuses directory opens, so Python, `ls` and `find` cannot run under it, which the README does not
-  say.
+- **M6, host: an i386 `int 0x80` open bypassed the escalate trap of `aisme run --trap-openat`**
+  (point 32). Its first harness, in Python, found point 45: trap mode refused directory opens, so
+  Python, `ls` and `find` could not run under it. With points 32 and 45 implemented, the i386 and x32
+  opens are refused and the three commands exit 0; the guest run on 6.8 is owed.
+- **M8, host: the same trap was bypassed by `creat` and `io_uring`, ignored `O_NOFOLLOW`, and hung on a
+  FIFO** (points 31, 47, 48, 49). **Points 31, 32 and 45–49 are implemented** (`docs/25` step 2): the
+  filter traps every path-opening syscall and refuses `io_uring` and foreign ABIs, the supervisor
+  reproduces an allowlist of flags and directories, and refuses FIFOs. On the host, every route of
+  M6 and M8 is now trapped or refused. Owed: their revision, and M6 in a guest.
+- **`cargo test --workspace`: 450 passed, 0 failed** (2026-12-23). The one red test, which expected
+  the sealed fixture's provenance to be empty, builds its own (`docs/24` point 50). The commit gate
+  runs no tests, which is how it went unnoticed (`docs/24` point 51, open).
 
 **What an agent can write under each supervision mode, measured** for the README's *Monitor an
 agent*: `--trap-openat` refused a write inside the scope and a write to `/dev/null`; scope-only

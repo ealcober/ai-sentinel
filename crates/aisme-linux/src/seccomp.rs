@@ -207,14 +207,118 @@ const SECCOMP_DATA_NR: u32 = 0;
 /// `offsetof(struct seccomp_data, arch)`.
 const SECCOMP_DATA_ARCH: u32 = 4;
 
+/// `SECCOMP_RET_ERRNO` — the syscall fails with the errno in the low 16 bits,
+/// decided in the kernel, and nobody is woken.
+const SECCOMP_RET_ERRNO: u32 = 0x0005_0000;
+/// `BPF_JMP | BPF_JSET | BPF_K` — jump when `A & k` is non-zero.
+const BPF_JSET_K: u16 = 0x45;
+/// `__X32_SYSCALL_BIT`. x32 shares x86-64's audit arch, so the arch check alone
+/// never stops it; its syscall numbers carry this bit.
+#[cfg(target_arch = "x86_64")]
+const X32_SYSCALL_BIT: u32 = 0x4000_0000;
+
+/// The syscalls whose path the supervisor decides.
+///
+/// **Every syscall that opens a path, and trapping one of them traps nothing.**
+/// Measured on 2026-09-15 against a policy that denied a file: under a filter
+/// that named `openat` alone, `open` and `openat2` opened it, and the supervisor
+/// never saw either. That is not even the *retry by indirection* `DT-05`
+/// describes — it succeeds first time — and it made the deny and escalate
+/// classes decoration for anything that did not go through glibc. Measured
+/// again on 2026-12-23: `creat` opened an escalate-class path with nobody
+/// asked, so it is here too, with `open_by_handle_at` (`docs/24` point 47). The
+/// list is checked against the kernel's syscall table, not against memory.
+#[cfg(target_arch = "x86_64")]
+const TRAPPED: [i64; 5] = [
+    libc::SYS_open,
+    libc::SYS_openat,
+    libc::SYS_openat2,
+    libc::SYS_creat,
+    libc::SYS_open_by_handle_at,
+];
+/// As above. aarch64 has no `open` and no `creat`.
+#[cfg(target_arch = "aarch64")]
+const TRAPPED: [i64; 3] = [
+    libc::SYS_openat,
+    libc::SYS_openat2,
+    libc::SYS_open_by_handle_at,
+];
+
+/// Refused in the kernel with `EPERM` (`docs/24` point 31). An `io_uring` ring
+/// opens files without entering any syscall above — measured 2026-12-23, an
+/// escalate-class path opened with nobody asked — and the supervisor cannot
+/// reproduce a ring that submits operations later, from a kernel worker.
+/// `EPERM` says the kernel has it and the policy refuses it; runtimes that use
+/// `io_uring` fall back on it, as they do under codex's sandbox and Docker's
+/// default profile, which refuse it the same way.
+const REFUSED_EPERM: [i64; 3] = [
+    libc::SYS_io_uring_setup,
+    libc::SYS_io_uring_enter,
+    libc::SYS_io_uring_register,
+];
+
+/// One classic-BPF instruction.
+const fn bpf(code: u16, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
+    libc::sock_filter { code, jt, jf, k }
+}
+
+/// The filter program, with every jump computed from the lists above.
+///
+/// In order: load the arch, and refuse a foreign one with `ENOSYS`; load the
+/// syscall number, and on x86-64 refuse the x32 bit with `ENOSYS`; trap each of
+/// [`TRAPPED`]; refuse each of [`REFUSED_EPERM`] with `EPERM`; allow the rest.
+///
+/// **A foreign ABI is refused, never allowed** (`docs/24` point 32). An x86-64
+/// process can still issue i386 syscalls with `int 0x80` wherever the kernel
+/// keeps IA32 emulation, and their numbers are i386's: measured on 2026-12-23,
+/// an i386 `open` read an escalate-class file with nobody asked when this
+/// program allowed every arch that was not ours. Refusing the whole ABI needs
+/// no table per ABI, which would be wrong silently the day a syscall is added;
+/// the cost is that a 32-bit or x32 program cannot run under trap mode, and
+/// gets `ENOSYS` from its first syscall, as on a kernel without the ABI.
+fn filter_program() -> Vec<libc::sock_filter> {
+    let x32_check = usize::from(cfg!(target_arch = "x86_64"));
+    let returns_at = 3 + x32_check + TRAPPED.len() + REFUSED_EPERM.len();
+    let (ret_notif, ret_eperm, ret_enosys) = (returns_at + 1, returns_at + 2, returns_at + 3);
+    // A jump's offset counts from the instruction after it.
+    let to = |from: usize, target: usize| u8::try_from(target - from - 1).unwrap_or(u8::MAX);
+    // `try_from`, not `as`: a truncated syscall number would trap a different
+    // call than the one this filter names, and it would do it silently.
+    let number = |nr: i64| u32::try_from(nr).unwrap_or(u32::MAX);
+    let errno = |e: i32| SECCOMP_RET_ERRNO | u32::try_from(e).unwrap_or(1);
+
+    let mut program = Vec::with_capacity(returns_at + 4);
+    program.push(bpf(BPF_LD_W_ABS, 0, 0, SECCOMP_DATA_ARCH));
+    program.push(bpf(BPF_JEQ_K, 0, to(1, ret_enosys), NATIVE_AUDIT_ARCH));
+    program.push(bpf(BPF_LD_W_ABS, 0, 0, SECCOMP_DATA_NR));
+    #[cfg(target_arch = "x86_64")]
+    {
+        let at = program.len();
+        program.push(bpf(BPF_JSET_K, to(at, ret_enosys), 0, X32_SYSCALL_BIT));
+    }
+    for nr in TRAPPED {
+        let at = program.len();
+        program.push(bpf(BPF_JEQ_K, to(at, ret_notif), 0, number(nr)));
+    }
+    for nr in REFUSED_EPERM {
+        let at = program.len();
+        program.push(bpf(BPF_JEQ_K, to(at, ret_eperm), 0, number(nr)));
+    }
+    program.push(bpf(BPF_RET_K_OP, 0, 0, SECCOMP_RET_ALLOW));
+    program.push(bpf(BPF_RET_K_OP, 0, 0, SECCOMP_RET_USER_NOTIF));
+    program.push(bpf(BPF_RET_K_OP, 0, 0, errno(libc::EPERM)));
+    program.push(bpf(BPF_RET_K_OP, 0, 0, errno(libc::ENOSYS)));
+    program
+}
+
 /// Install the escalate-class filter on **this** process and return the
 /// listener.
 ///
-/// One syscall is trapped — `openat`, which is what glibc's `open()` issues and
-/// what F2's sensor watches — and everything else is allowed. The filter is
-/// irreversible and inherited across `exec`, which is why it is installed in
-/// `aisme run`'s pre-exec hook: after `exec` there is a window, and a window is
-/// what this design has none of.
+/// Every syscall that opens a path is trapped, `io_uring` and any syscall of a
+/// foreign ABI are refused in the kernel, and everything else is allowed
+/// ([`filter_program`]). The filter is irreversible and inherited across
+/// `exec`, which is why it is installed in `aisme run`'s pre-exec hook: after
+/// `exec` there is a window, and a window is what this design has none of.
 ///
 /// **A supervisor that dies denies, and the kernel does that for us**: a
 /// `USER_NOTIF` syscall whose listener has closed returns `ENOSYS` to the
@@ -238,77 +342,14 @@ pub fn install_openat_filter() -> aisme_core::error::Result<OwnedFd> {
         )));
     }
 
-    // **Three syscalls open a path, and trapping one of them traps nothing.**
-    // Measured on 2026-09-15 against a policy that denied a file: under a
-    // filter that named `openat` alone, `open` and `openat2` opened it, and the
-    // supervisor never saw either. That is not even the *retry by indirection*
-    // `DT-05` describes — it succeeds first time — and it made the deny and
-    // escalate classes decoration for anything that did not go through glibc.
-    //
-    // 0: load arch.   1: if it is not ours, allow (jump 4 → index 6).
-    // 2: load nr.     3: `open`    → trap (jump 3 → index 7).
-    // 4: `openat`  → trap (jump 2). 5: `openat2` → trap (jump 1).
-    // 6: allow.       7: trap.
-    let filter = [
-        libc::sock_filter {
-            code: BPF_LD_W_ABS,
-            jt: 0,
-            jf: 0,
-            k: SECCOMP_DATA_ARCH,
-        },
-        libc::sock_filter {
-            code: BPF_JEQ_K,
-            jt: 0,
-            jf: 4,
-            k: NATIVE_AUDIT_ARCH,
-        },
-        libc::sock_filter {
-            code: BPF_LD_W_ABS,
-            jt: 0,
-            jf: 0,
-            k: SECCOMP_DATA_NR,
-        },
-        // `try_from`, not `as`: a truncated syscall number would trap a
-        // different call than the one this filter names, and it would do it
-        // silently.
-        libc::sock_filter {
-            code: BPF_JEQ_K,
-            jt: 3,
-            jf: 0,
-            k: u32::try_from(libc::SYS_open).unwrap_or(u32::MAX),
-        },
-        libc::sock_filter {
-            code: BPF_JEQ_K,
-            jt: 2,
-            jf: 0,
-            k: u32::try_from(libc::SYS_openat).unwrap_or(u32::MAX),
-        },
-        libc::sock_filter {
-            code: BPF_JEQ_K,
-            jt: 1,
-            jf: 0,
-            k: u32::try_from(libc::SYS_openat2).unwrap_or(u32::MAX),
-        },
-        libc::sock_filter {
-            code: BPF_RET_K_OP,
-            jt: 0,
-            jf: 0,
-            k: SECCOMP_RET_ALLOW,
-        },
-        libc::sock_filter {
-            code: BPF_RET_K_OP,
-            jt: 0,
-            jf: 0,
-            k: SECCOMP_RET_USER_NOTIF,
-        },
-    ];
+    let filter = filter_program();
     let prog = libc::sock_fprog {
         len: u16::try_from(filter.len()).unwrap_or(u16::MAX),
         filter: filter.as_ptr().cast_mut(),
     };
 
     // SAFETY: `prog` and the `filter` it points at outlive the call, and the
-    // program is the six instructions above. `NEW_LISTENER` makes the return
+    // program is the one `filter_program` built. `NEW_LISTENER` makes the return
     // value the notify fd rather than 0.
     let listener = unsafe {
         libc::syscall(
@@ -392,15 +433,18 @@ impl Notification {
     /// The `(dirfd, path pointer, flags)` of a held open, whatever syscall
     /// asked for it — or `None` for a shape this supervisor cannot reproduce.
     ///
-    /// **Three syscalls open a path and they do not agree on their arguments.**
-    /// `openat(dirfd, path, flags)` is the shape the accessors above read.
-    /// `open(path, flags, mode)` has no descriptor argument at all, so reading
-    /// `args[0]` as one would take a *pointer* for a file descriptor.
-    /// `openat2(dirfd, path, how, size)` keeps its flags inside a `struct
-    /// open_how` in the target's memory, together with a `resolve` field that
-    /// changes what the path even means.
+    /// **The trapped syscalls open a path and they do not agree on their
+    /// arguments.** `openat(dirfd, path, flags)` is the shape the accessors
+    /// above read. `open(path, flags, mode)` has no descriptor argument at all,
+    /// so reading `args[0]` as one would take a *pointer* for a file descriptor.
+    /// `creat(path, mode)` has no flags argument: it means `O_CREAT | O_WRONLY |
+    /// O_TRUNC`. `openat2(dirfd, path, how, size)` keeps its flags inside a
+    /// `struct open_how` in the target's memory, together with a `resolve` field
+    /// that changes what the path even means. `open_by_handle_at` names no path
+    /// at all, only a handle.
     ///
-    /// `openat2` is therefore **refused**, and that is `I-28` rather than
+    /// `openat2` and `open_by_handle_at` are therefore **refused**, and that is
+    /// `I-28` rather than
     /// laziness: an open the supervisor cannot reproduce is denied with the
     /// reason, never permitted, because a descriptor that does not mean what
     /// the caller asked for is worse than a refusal — the caller will use it
@@ -430,7 +474,31 @@ impl Notification {
                 flags: self.open_flags(),
             });
         }
+        // `creat(path, mode)` is `open(path, O_CREAT | O_WRONLY | O_TRUNC,
+        // mode)`, which the subset refuses by name (`docs/24` point 47).
+        #[cfg(target_arch = "x86_64")]
+        if self.nr == i32::try_from(libc::SYS_creat).unwrap_or(-1) {
+            return Some(OpenRequest {
+                dirfd: libc::AT_FDCWD,
+                path_addr: self.args[0],
+                flags: libc::O_CREAT | libc::O_WRONLY | libc::O_TRUNC,
+            });
+        }
         None
+    }
+
+    /// The name of a trapped syscall whose shape this supervisor does not
+    /// reproduce, for the refusal's record. A fixed name would misname every
+    /// shape but one.
+    #[must_use]
+    pub fn shape_name(&self) -> &'static str {
+        if self.nr == i32::try_from(libc::SYS_openat2).unwrap_or(-1) {
+            "openat2"
+        } else if self.nr == i32::try_from(libc::SYS_open_by_handle_at).unwrap_or(-1) {
+            "open_by_handle_at"
+        } else {
+            "a syscall this filter does not name"
+        }
     }
 }
 
@@ -724,13 +792,46 @@ impl Unreproducible {
     }
 }
 
-/// Whether F2 can reproduce this `openat` exactly.
+/// `O_LARGEFILE` as the kernel numbers it. glibc defines `O_LARGEFILE` as `0`
+/// on 64-bit targets, so `libc::O_LARGEFILE` is `0` there, while a caller may
+/// still pass the kernel's bit, which musl defines. It is a no-op on a 64-bit
+/// kernel, which forces large-file semantics itself.
+const KERNEL_O_LARGEFILE: i32 = 0o100_000;
+
+/// The open flags the supervisor reproduces **exactly**, beside `O_RDONLY`
+/// (`docs/24` point 49). Every other bit is refused, named where it has a name.
 ///
-/// **Limit one of `Q-13`.** F2 opens for reading, with `O_CLOEXEC`. Anything
-/// whose effect this subset cannot reproduce — a create, a truncate, an append,
-/// a directory open, a write mode — is **denied with the flag named**, never
-/// permitted: a descriptor that does not mean what the caller asked for is
-/// worse than a refusal, because the caller will use it believing it does.
+/// - `O_CLOEXEC`: the descriptor is installed close-on-exec only when asked.
+/// - `O_NONBLOCK`, `O_NOCTTY`, `O_NOATIME`: passed to the reopen, which runs as
+///   the same user as the caller, so `O_NOATIME`'s owner check gives the same
+///   answer and its `EPERM` is passed back.
+/// - `O_NOFOLLOW`: the locate uses it, and a final symbolic link is answered
+///   `ELOOP`, which is what the kernel answers.
+/// - `O_LARGEFILE`: a no-op on 64-bit, in both its spellings.
+/// - `O_DIRECTORY`: a read-only directory open, reproduced by reopening the
+///   located directory with it, so a located file answers `ENOTDIR` as the
+///   kernel would (`docs/24` point 45). Without it, any interpreter whose
+///   importer lists directories cannot start under trap mode.
+const REPRODUCED: i32 = libc::O_CLOEXEC
+    | libc::O_DIRECTORY
+    | libc::O_NONBLOCK
+    | libc::O_NOCTTY
+    | libc::O_NOATIME
+    | libc::O_NOFOLLOW
+    | libc::O_LARGEFILE
+    | KERNEL_O_LARGEFILE;
+
+/// Whether the supervisor can reproduce this `openat` exactly.
+///
+/// **An allowlist, not a denylist.** The supervisor opens for reading with the
+/// flags in [`REPRODUCED`], each reproduced as the kernel would. Anything whose
+/// effect it cannot reproduce — a create, a truncate, an append, a write mode,
+/// `O_DIRECT`, a synchronous mode, or a bit it does not know — is **denied with
+/// the flag named**, never permitted: a descriptor that does not mean what the
+/// caller asked for is worse than a refusal, because the caller will use it
+/// believing it does. A denylist could not keep that promise as the kernel
+/// adds flags; measured on 2026-12-23, it handed a caller that asked for
+/// `O_NOFOLLOW` the target of a symbolic link (`docs/24` point 49).
 ///
 /// # Errors
 ///
@@ -740,24 +841,33 @@ pub fn reproducible(dirfd: i32, flags: i32) -> Result<(), Unreproducible> {
         return Err(Unreproducible::RelativeToDescriptor);
     }
     for (bit, name) in [
+        // Whole masks first: `O_TMPFILE` carries `O_DIRECTORY`'s bit and
+        // `O_SYNC` carries `O_DSYNC`'s, so each is tested as its own pattern
+        // before the single bits it contains.
+        (libc::O_TMPFILE, "O_TMPFILE"),
+        (libc::O_SYNC, "O_SYNC"),
+        (libc::O_DSYNC, "O_DSYNC"),
         (libc::O_CREAT, "O_CREAT"),
         (libc::O_TRUNC, "O_TRUNC"),
         (libc::O_APPEND, "O_APPEND"),
-        (libc::O_DIRECTORY, "O_DIRECTORY"),
+        (libc::O_EXCL, "O_EXCL"),
         (libc::O_PATH, "O_PATH"),
-        (libc::O_TMPFILE, "O_TMPFILE"),
+        (libc::O_DIRECT, "O_DIRECT"),
+        (libc::O_ASYNC, "O_ASYNC"),
     ] {
-        // `O_TMPFILE` carries `O_DIRECTORY` in its own bit pattern, so it is
-        // tested as a whole mask rather than as a single bit.
         if flags & bit == bit {
             return Err(Unreproducible::Flag(name));
         }
     }
     match flags & libc::O_ACCMODE {
-        libc::O_RDONLY => Ok(()),
-        libc::O_WRONLY => Err(Unreproducible::Flag("O_WRONLY")),
-        _ => Err(Unreproducible::Flag("O_RDWR")),
+        libc::O_RDONLY => {}
+        libc::O_WRONLY => return Err(Unreproducible::Flag("O_WRONLY")),
+        _ => return Err(Unreproducible::Flag("O_RDWR")),
     }
+    if flags & !(REPRODUCED | libc::O_ACCMODE) != 0 {
+        return Err(Unreproducible::Flag("an unrecognised flag bit"));
+    }
+    Ok(())
 }
 
 /// Read the target's path argument out of its memory.
@@ -844,7 +954,7 @@ pub fn read_target_path(pid: u32, addr: u64) -> aisme_core::error::Result<std::f
 ///
 /// The target's own, most often `ENOENT`.
 pub fn locate_as_target(pid: u32, path: &std::ffi::CStr) -> aisme_core::error::Result<OwnedFd> {
-    locate_errno(pid, path).map_err(|errno| {
+    locate_errno(pid, path, false).map_err(|errno| {
         aisme_core::error::Error::unsupported(format!(
             "locating {}: {}",
             path.to_string_lossy(),
@@ -859,12 +969,67 @@ pub fn locate_as_target(pid: u32, path: &std::ffi::CStr) -> aisme_core::error::R
 /// *this file is refused* are different answers to the caller, and the only
 /// place the difference still exists is the errno the kernel just returned.
 /// Formatting it into a message is where it used to be lost.
-fn locate_errno(pid: u32, path: &std::ffi::CStr) -> Result<OwnedFd, i32> {
-    open_relative_to_target(
-        pid,
-        path,
-        u64::try_from(libc::O_PATH | libc::O_CLOEXEC).unwrap_or(0),
-    )
+///
+/// `nofollow` is the caller's `O_NOFOLLOW`: with it the locate stops at a final
+/// symbolic link and names the link itself, which the caller of this function
+/// answers with `ELOOP` (`docs/24` point 49).
+fn locate_errno(pid: u32, path: &std::ffi::CStr, nofollow: bool) -> Result<OwnedFd, i32> {
+    let mut flags = libc::O_PATH | libc::O_CLOEXEC;
+    if nofollow {
+        flags |= libc::O_NOFOLLOW;
+    }
+    open_relative_to_target(pid, path, u64::try_from(flags).unwrap_or(0))
+}
+
+/// What a located file's type decides on its own, before any policy is asked:
+/// the errno to answer and the reason to record, or `None` to go on.
+///
+/// - `O_NOFOLLOW` reproduced: the kernel answers `ELOOP` when the final
+///   component is a symbolic link, and so does this supervisor. Following it
+///   instead would hand a caller that refuses links, to defend itself, the very
+///   file it refused (`docs/24` point 49, `I-03`).
+/// - A FIFO is refused, not reproduced (`docs/24` point 48). Reopening one for
+///   reading blocks until a writer appears, and the supervisor answers one
+///   notification at a time, so it would hold every open of the session, not
+///   only the caller's — measured: a session hung until its timeout. Opening it
+///   non-blocking would hand over a descriptor whose reads end at once, which
+///   is not what the caller asked for (`I-10`).
+fn refused_by_type(kind: u32, nofollow: bool) -> Option<(i32, &'static str)> {
+    if nofollow && kind == libc::S_IFLNK {
+        return Some((
+            libc::ELOOP,
+            "the final component is a symbolic link and O_NOFOLLOW was asked",
+        ));
+    }
+    if kind == libc::S_IFIFO {
+        return Some((
+            libc::EACCES,
+            "a FIFO is not reproduced: opening one would hold the supervisor until a writer appears",
+        ));
+    }
+    None
+}
+
+/// The file type of a located descriptor, as its `S_IFMT` bits.
+///
+/// `fstat` works on an `O_PATH` descriptor and never opens the file, so asking
+/// what a path names cannot block, whatever it names.
+///
+/// # Errors
+///
+/// `fstat`'s errno.
+fn file_type(fd: &OwnedFd) -> Result<u32, i32> {
+    use std::os::fd::AsRawFd as _;
+
+    // SAFETY: a zeroed `stat` is a valid output buffer; the kernel fills it.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: a descriptor we own and a buffer that outlives the call.
+    if unsafe { libc::fstat(fd.as_raw_fd(), std::ptr::addr_of_mut!(st)) } != 0 {
+        return Err(std::io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(libc::EACCES));
+    }
+    Ok(st.st_mode & libc::S_IFMT)
 }
 
 /// What a descriptor actually names, as an absolute path.
@@ -905,22 +1070,26 @@ pub fn canonical_path(fd: &OwnedFd) -> aisme_core::error::Result<String> {
 /// target receives. That is `I-28`, and re-resolving the string here would give
 /// it away after paying for it.
 ///
+/// `flags` is the caller's. The reopen carries the bits that change what it
+/// opens and how — `O_NONBLOCK`, `O_NOCTTY`, `O_NOATIME`, `O_DIRECTORY` — so
+/// the descriptor handed over means what was asked for ([`REPRODUCED`]).
+///
 /// # Errors
 ///
-/// The reopen, with the kernel's own errno.
-pub fn open_located(located: &OwnedFd) -> aisme_core::error::Result<OwnedFd> {
-    use aisme_core::error::Error;
+/// The reopen's errno, so a caller can pass on an answer the kernel would have
+/// given it, such as `EPERM` for `O_NOATIME` on a file it does not own.
+pub fn open_located(located: &OwnedFd, flags: i32) -> Result<OwnedFd, i32> {
     use std::os::fd::AsRawFd as _;
 
     let link = std::ffi::CString::new(format!("/proc/self/fd/{}", located.as_raw_fd()))
-        .map_err(|e| Error::unsupported(format!("descriptor path: {e}")))?;
+        .map_err(|_| libc::EACCES)?;
+    let carried = flags & (libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_NOATIME | libc::O_DIRECTORY);
     // SAFETY: a NUL-terminated path that outlives the call.
-    let fd = unsafe { libc::open(link.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+    let fd = unsafe { libc::open(link.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC | carried) };
     if fd < 0 {
-        return Err(Error::unsupported(format!(
-            "reopening the located file: {}",
-            std::io::Error::last_os_error()
-        )));
+        return Err(std::io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(libc::EACCES));
     }
     // SAFETY: the kernel just gave us this descriptor.
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
@@ -999,6 +1168,7 @@ pub fn respond_with_fd(
     listener: BorrowedFd<'_>,
     id: u64,
     fd: BorrowedFd<'_>,
+    cloexec: bool,
 ) -> aisme_core::error::Result<()> {
     use aisme_core::error::Error;
 
@@ -1011,7 +1181,14 @@ pub fn respond_with_fd(
     addfd.flags = ADDFD_FLAG_SEND;
     addfd.srcfd = u32::try_from(fd.as_raw_fd()).unwrap_or(0);
     addfd.newfd = 0;
-    addfd.newfd_flags = u32::try_from(libc::O_CLOEXEC).unwrap_or(0);
+    // Close-on-exec only when the caller asked for it: the descriptor installed
+    // is the caller's, and one that vanished across `execve` when the caller
+    // meant to pass it on would not be what it asked for (`docs/24` point 49).
+    addfd.newfd_flags = if cloexec {
+        u32::try_from(libc::O_CLOEXEC).unwrap_or(0)
+    } else {
+        0
+    };
 
     // SAFETY: the ioctl reads `addfd`, which we own and which outlives it.
     let rc = unsafe {
@@ -1091,16 +1268,16 @@ pub fn serve_notifications_with(
             return Ok(());
         };
         let Some(request) = n.open_request() else {
-            // `openat2`, or a syscall this filter does not trap on a kernel we
-            // do not understand. Denying is the safe direction, `I-28` requires
-            // it for anything this supervisor cannot reproduce, and it is named
-            // so an operator can see which call it was.
+            // `openat2`, `open_by_handle_at`, or a syscall this filter does not
+            // trap on a kernel we do not understand. Denying is the safe
+            // direction, `I-28` requires it for anything this supervisor cannot
+            // reproduce, and it is named so an operator can see which call it was.
             respond_deny(listener, n.id, libc::EACCES)?;
-            record(
-                n.pid,
-                false,
-                Some("a shape this supervisor cannot reproduce (openat2)"),
+            let why = format!(
+                "a shape this supervisor cannot reproduce ({})",
+                n.shape_name()
             );
+            record(n.pid, false, Some(&why));
             continue;
         };
         if let Err(why) = reproducible(request.dirfd, request.flags) {
@@ -1120,7 +1297,8 @@ pub fn serve_notifications_with(
         // on what the descriptor **names**, and the descriptor handed over is
         // that same one reopened through `/proc/self/fd` rather than through
         // the string, so nothing is resolved twice (`I-28`).
-        let located = match locate_errno(n.pid, &path) {
+        let nofollow = request.flags & libc::O_NOFOLLOW != 0;
+        let located = match locate_errno(n.pid, &path, nofollow) {
             Ok(located) => located,
             // **An absence is answered as an absence.** Every refusal used to
             // come back as `EACCES`, so a caller could not tell *this file is
@@ -1146,6 +1324,18 @@ pub fn serve_notifications_with(
                 continue;
             }
         };
+        // What the path names, asked of the `O_PATH` descriptor, which never
+        // opens the file and so cannot block.
+        let Ok(kind) = file_type(&located) else {
+            respond_deny(listener, n.id, libc::EACCES)?;
+            record(n.pid, false, Some("what it names could not be resolved"));
+            continue;
+        };
+        if let Some((errno, why)) = refused_by_type(kind, nofollow) {
+            respond_deny(listener, n.id, errno)?;
+            record(n.pid, false, Some(why));
+            continue;
+        }
         let Ok(resolved) = canonical_path(&located) else {
             respond_deny(listener, n.id, libc::EACCES)?;
             record(n.pid, false, Some("what it names could not be resolved"));
@@ -1156,16 +1346,41 @@ pub fn serve_notifications_with(
             record(n.pid, false, Some("refused by the session's adjudicator"));
             continue;
         }
-        if let Ok(fd) = open_located(&located) {
-            respond_with_fd(listener, n.id, fd.as_fd())?;
-            record(n.pid, true, None);
-        } else {
-            // The supervisor's own open failed — most often the target's own
-            // ENOENT. Answering EACCES rather than passing the errno through is
-            // the conservative choice and is visible in the record; widening it
-            // is `F3.EN.12`'s.
-            respond_deny(listener, n.id, libc::EACCES)?;
-            record(n.pid, false, Some("the supervisor could not open it"));
+        match open_located(&located, request.flags) {
+            Ok(fd) => {
+                respond_with_fd(
+                    listener,
+                    n.id,
+                    fd.as_fd(),
+                    request.flags & libc::O_CLOEXEC != 0,
+                )?;
+                record(n.pid, true, None);
+            }
+            // `O_DIRECTORY` on something that is not a directory: the kernel's
+            // answer, `ENOTDIR`, passed on (`docs/24` point 45).
+            Err(libc::ENOTDIR) if request.flags & libc::O_DIRECTORY != 0 => {
+                respond_deny(listener, n.id, libc::ENOTDIR)?;
+                record(n.pid, false, Some("not a directory"));
+            }
+            // `O_NOATIME` on a file the caller does not own: the reopen runs as
+            // the caller's own user, so its `EPERM` is the kernel's answer to
+            // the caller, and passing it on is reproducing the open.
+            Err(libc::EPERM) if request.flags & libc::O_NOATIME != 0 => {
+                respond_deny(listener, n.id, libc::EPERM)?;
+                record(
+                    n.pid,
+                    false,
+                    Some("O_NOATIME on a file the caller does not own"),
+                );
+            }
+            Err(_) => {
+                // The supervisor's own open failed — most often the target's
+                // own ENOENT. Answering EACCES rather than passing the errno
+                // through is the conservative choice and is visible in the
+                // record; widening it is `F3.EN.12`'s.
+                respond_deny(listener, n.id, libc::EACCES)?;
+                record(n.pid, false, Some("the supervisor could not open it"));
+            }
         }
     }
 }
@@ -1462,10 +1677,12 @@ mod tests {
             )
         });
         let asked = read_target_path(n.pid, n.path_addr()).expect("the path argument");
-        let opened =
-            open_located(&locate_as_target(n.pid, &asked).expect("the supervisor's own locate"))
-                .expect("the supervisor's own open");
-        respond_with_fd(listener.as_fd(), n.id, opened.as_fd()).expect("ADDFD");
+        let opened = open_located(
+            &locate_as_target(n.pid, &asked).expect("the supervisor's own locate"),
+            libc::O_RDONLY | libc::O_CLOEXEC,
+        )
+        .expect("the supervisor's own open");
+        respond_with_fd(listener.as_fd(), n.id, opened.as_fd(), true).expect("ADDFD");
 
         assert_eq!(
             reap(pid),
@@ -1528,8 +1745,9 @@ mod tests {
             "resolving returned the spelling it was given"
         );
 
-        let opened = open_located(&located).expect("reopening through the descriptor");
-        respond_with_fd(listener.as_fd(), n.id, opened.as_fd()).expect("ADDFD");
+        let opened = open_located(&located, libc::O_RDONLY | libc::O_CLOEXEC)
+            .expect("reopening through the descriptor");
+        respond_with_fd(listener.as_fd(), n.id, opened.as_fd(), true).expect("ADDFD");
         assert_eq!(
             reap(pid),
             i32::from(b'S'),
@@ -1662,9 +1880,10 @@ mod tests {
         // We open what we READ, not what the buffer says now.
         let opened = open_located(
             &locate_as_target(n.pid, &read_back).expect("the supervisor's own locate"),
+            libc::O_RDONLY | libc::O_CLOEXEC,
         )
         .expect("the supervisor's own open");
-        respond_with_fd(listener.as_fd(), n.id, opened.as_fd()).expect("ADDFD");
+        respond_with_fd(listener.as_fd(), n.id, opened.as_fd(), true).expect("ADDFD");
 
         assert_eq!(
             reap(pid),
@@ -1701,9 +1920,11 @@ mod tests {
         let asked = read_target_path(n.pid, n.path_addr()).expect("the path argument");
 
         // Decided and opened: from here the object is fixed.
-        let opened =
-            open_located(&locate_as_target(n.pid, &asked).expect("the supervisor's own locate"))
-                .expect("the supervisor's own open");
+        let opened = open_located(
+            &locate_as_target(n.pid, &asked).expect("the supervisor's own locate"),
+            libc::O_RDONLY | libc::O_CLOEXEC,
+        )
+        .expect("the supervisor's own open");
 
         // The attack, by a third party with no access to the target: the
         // directory moves aside and a different tree takes its name.
@@ -1712,7 +1933,7 @@ mod tests {
         std::fs::create_dir_all(&live).unwrap();
         std::fs::write(live.join("data"), b"B").unwrap();
 
-        respond_with_fd(listener.as_fd(), n.id, opened.as_fd()).expect("ADDFD");
+        respond_with_fd(listener.as_fd(), n.id, opened.as_fd(), true).expect("ADDFD");
 
         assert_eq!(
             reap(pid),
@@ -1839,7 +2060,6 @@ mod tests {
             (libc::O_RDONLY | libc::O_CREAT, "O_CREAT"),
             (libc::O_RDONLY | libc::O_TRUNC, "O_TRUNC"),
             (libc::O_RDONLY | libc::O_APPEND, "O_APPEND"),
-            (libc::O_RDONLY | libc::O_DIRECTORY, "O_DIRECTORY"),
             (libc::O_WRONLY, "O_WRONLY"),
             (libc::O_RDWR, "O_RDWR"),
         ] {
@@ -1849,6 +2069,38 @@ mod tests {
                 name,
                 "the refusal did not name the flag that caused it"
             );
+        }
+
+        // An allowlist (`docs/24` point 49): what is reproduced passes, every
+        // other bit is refused by name, and a bit with no name is refused too.
+        assert!(reproducible(libc::AT_FDCWD, libc::O_RDONLY | libc::O_DIRECTORY).is_ok());
+        assert_eq!(
+            reproducible(libc::AT_FDCWD, libc::O_WRONLY | libc::O_DIRECTORY)
+                .unwrap_err()
+                .reason(),
+            "O_WRONLY"
+        );
+        assert!(reproducible(
+            libc::AT_FDCWD,
+            libc::O_RDONLY
+                | libc::O_NOFOLLOW
+                | libc::O_NONBLOCK
+                | libc::O_NOCTTY
+                | libc::O_NOATIME
+                | super::KERNEL_O_LARGEFILE
+        )
+        .is_ok());
+        for (flags, name) in [
+            (libc::O_RDONLY | libc::O_DIRECT, "O_DIRECT"),
+            (libc::O_RDONLY | libc::O_SYNC, "O_SYNC"),
+            (libc::O_RDONLY | libc::O_DSYNC, "O_DSYNC"),
+            (libc::O_RDONLY | libc::O_EXCL, "O_EXCL"),
+            (libc::O_RDONLY | libc::O_ASYNC, "O_ASYNC"),
+            (libc::O_RDONLY | libc::O_TMPFILE, "O_TMPFILE"),
+            (libc::O_RDONLY | 0x0400_0000, "an unrecognised flag bit"),
+        ] {
+            let refused = reproducible(libc::AT_FDCWD, flags).unwrap_err();
+            assert_eq!(refused.reason(), name, "flags {flags:#x}");
         }
 
         // Limit one also covers where the path is resolved from: F2 reproduces
@@ -1945,5 +2197,428 @@ mod tests {
             "addfd without unotify is not a kernel: {first:?}"
         );
         eprintln!("seccomp on this host: {first:?}");
+    }
+
+    /// `O_NOFOLLOW` is reproduced (`docs/24` point 49): a final symbolic link is
+    /// answered `ELOOP`, as the kernel answers it, and the file it points at is
+    /// still delivered when asked for by its own name. Following the link would
+    /// hand a caller that refuses links, to defend itself, the file it refused.
+    #[test]
+    fn o_nofollow_on_a_symbolic_link_answers_eloop() {
+        use std::os::fd::AsFd as _;
+
+        let dir = scratch("nofollow");
+        let real = dir.join("real");
+        std::fs::write(&real, "r").unwrap();
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let (real_c, link_c) = (cstr(&real), cstr(&link));
+        let (pid, parent, child_end) = supervised(|_| {
+            let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+            // SAFETY: NUL-terminated paths that outlive each call.
+            let through_link = unsafe { libc::open(link_c.as_ptr(), flags) };
+            // SAFETY: errno immediately after the failed call it describes.
+            let link_errno = unsafe { *libc::__errno_location() };
+            // SAFETY: as above.
+            let direct = unsafe { libc::open(real_c.as_ptr(), flags) };
+            i32::from(through_link < 0 && link_errno == libc::ELOOP) | (i32::from(direct >= 0) << 1)
+        });
+        drop(child_end);
+        let listener = recv_fd(parent.as_fd()).expect("the listener");
+        let mut reasons = Vec::new();
+        super::serve_notifications_with(
+            listener.as_fd(),
+            |_, _| true,
+            |_, _, why| reasons.push(why.unwrap_or("").to_owned()),
+        )
+        .expect("the supervisor");
+        assert_eq!(
+            reap(pid),
+            3,
+            "bit 0: the link answered ELOOP; bit 1: the target was delivered"
+        );
+        assert!(
+            reasons.iter().any(|r| r.contains("O_NOFOLLOW")),
+            "the ELOOP was not recorded with its reason: {reasons:?}"
+        );
+    }
+
+    /// The installed descriptor is close-on-exec exactly when the caller asked
+    /// for `O_CLOEXEC` (`docs/24` point 49): one that vanished across `execve`
+    /// when the caller meant to pass it on would not be what it asked for.
+    #[test]
+    fn the_handed_descriptor_is_close_on_exec_only_when_asked() {
+        use std::os::fd::AsFd as _;
+
+        let path = cstr(std::path::Path::new("/etc/hostname"));
+        let (pid, parent, child_end) = supervised(|_| {
+            // SAFETY: a NUL-terminated path that outlives each call.
+            let asked = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+            // SAFETY: as above.
+            let not_asked = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY) };
+            if asked < 0 || not_asked < 0 {
+                return 100;
+            }
+            // SAFETY: `F_GETFD` on descriptors the kernel just returned.
+            let (a, b) = unsafe {
+                (
+                    libc::fcntl(asked, libc::F_GETFD),
+                    libc::fcntl(not_asked, libc::F_GETFD),
+                )
+            };
+            i32::from(a & libc::FD_CLOEXEC != 0) | (i32::from(b & libc::FD_CLOEXEC == 0) << 1)
+        });
+        drop(child_end);
+        let listener = recv_fd(parent.as_fd()).expect("the listener");
+        super::serve_notifications_with(listener.as_fd(), |_, _| true, |_, _, _| {})
+            .expect("the supervisor");
+        assert_eq!(
+            reap(pid),
+            3,
+            "bit 0: close-on-exec when asked; bit 1: inheritable when not"
+        );
+    }
+
+    /// A read-only directory open is reproduced (`docs/24` point 45): the child
+    /// lists a directory through the descriptor the supervisor handed over and
+    /// sees the entries it holds. Refused, Python's importer, `ls` and `find`
+    /// could not run under trap mode.
+    #[test]
+    fn a_read_only_directory_open_is_reproduced() {
+        use std::os::fd::AsFd as _;
+
+        let dir = scratch("listdir");
+        for name in ["a", "b", "c"] {
+            std::fs::write(dir.join(name), name).unwrap();
+        }
+        let dir_c = cstr(&dir);
+        let (pid, parent, child_end) = supervised(|_| {
+            let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NONBLOCK;
+            // SAFETY: a NUL-terminated path that outlives the call.
+            let fd = unsafe { libc::open(dir_c.as_ptr(), flags) };
+            if fd < 0 {
+                return 100;
+            }
+            let mut buf = [0u8; 4096];
+            // SAFETY: `getdents64` into storage we own, from the descriptor above.
+            let n = unsafe { libc::syscall(libc::SYS_getdents64, fd, buf.as_mut_ptr(), buf.len()) };
+            let Ok(n) = usize::try_from(n) else {
+                return 101;
+            };
+            // Count the entries other than `.` and `..`: each `linux_dirent64`
+            // is ino (8), off (8), reclen (2), type (1), then the name.
+            let (mut at, mut entries) = (0, 0);
+            while at + 19 < n {
+                let reclen = usize::from(u16::from_ne_bytes([buf[at + 16], buf[at + 17]]));
+                let name = &buf[at + 19..at + reclen];
+                let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+                if &name[..end] != b"." && &name[..end] != b".." {
+                    entries += 1;
+                }
+                at += reclen.max(1);
+            }
+            entries
+        });
+        drop(child_end);
+        let listener = recv_fd(parent.as_fd()).expect("the listener");
+        super::serve_notifications_with(listener.as_fd(), |_, _| true, |_, _, _| {})
+            .expect("the supervisor");
+        assert_eq!(reap(pid), 3, "the child did not list the three entries");
+    }
+
+    /// `O_DIRECTORY` on a file answers `ENOTDIR`, the kernel's answer, rather
+    /// than the supervisor's generic refusal (`docs/24` point 45).
+    #[test]
+    fn o_directory_on_a_file_answers_enotdir() {
+        use std::os::fd::AsFd as _;
+
+        let path = cstr(std::path::Path::new("/etc/hostname"));
+        let (pid, parent, child_end) = supervised(|_| {
+            // SAFETY: a NUL-terminated path that outlives the call.
+            let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY) };
+            // SAFETY: errno immediately after the call it describes.
+            let errno = unsafe { *libc::__errno_location() };
+            i32::from(fd < 0 && errno == libc::ENOTDIR)
+        });
+        drop(child_end);
+        let listener = recv_fd(parent.as_fd()).expect("the listener");
+        super::serve_notifications_with(listener.as_fd(), |_, _| true, |_, _, _| {})
+            .expect("the supervisor");
+        assert_eq!(reap(pid), 1, "O_DIRECTORY on a file did not answer ENOTDIR");
+    }
+
+    /// A FIFO is refused by name and the supervisor keeps serving (`docs/24`
+    /// point 48). Reproduced, the reopen would block until a writer appeared,
+    /// and with it every other open of the session; this child would then die
+    /// of its `alarm` and `reap` would report a signal.
+    #[test]
+    fn a_fifo_is_refused_by_name_and_does_not_hold_the_supervisor() {
+        use std::os::fd::AsFd as _;
+
+        let dir = scratch("fifo");
+        let fifo = cstr(&dir.join("pipe"));
+        // SAFETY: a NUL-terminated path that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0, "mkfifo");
+        let hostname = cstr(std::path::Path::new("/etc/hostname"));
+        let (pid, parent, child_end) = supervised(|_| {
+            // SAFETY: NUL-terminated paths that outlive each call.
+            let fd = unsafe { libc::open(fifo.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+            // SAFETY: errno immediately after the call it describes.
+            let errno = unsafe { *libc::__errno_location() };
+            // SAFETY: as above.
+            let after = unsafe { libc::open(hostname.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) };
+            i32::from(fd < 0 && errno == libc::EACCES) | (i32::from(after >= 0) << 1)
+        });
+        drop(child_end);
+        let listener = recv_fd(parent.as_fd()).expect("the listener");
+        let mut reasons = Vec::new();
+        super::serve_notifications_with(
+            listener.as_fd(),
+            |_, _| true,
+            |_, _, why| reasons.push(why.unwrap_or("").to_owned()),
+        )
+        .expect("the supervisor");
+        assert_eq!(
+            reap(pid),
+            3,
+            "bit 0: the FIFO was refused with EACCES; bit 1: the next open was served"
+        );
+        assert!(
+            reasons.iter().any(|r| r.contains("FIFO")),
+            "the refusal did not name the FIFO: {reasons:?}"
+        );
+    }
+
+    /// Run a classic-BPF seccomp program over one `(arch, nr)` and return its
+    /// action: the four opcodes `filter_program` emits, and nothing else.
+    fn run_filter(program: &[libc::sock_filter], arch: u32, nr: u32) -> u32 {
+        let (mut a, mut pc) = (0_u32, 0_usize);
+        loop {
+            let i = program[pc];
+            match i.code {
+                0x20 => {
+                    a = match i.k {
+                        0 => nr,
+                        4 => arch,
+                        k => panic!("load of seccomp_data offset {k}"),
+                    };
+                    pc += 1;
+                }
+                0x15 => pc += 1 + usize::from(if a == i.k { i.jt } else { i.jf }),
+                0x45 => pc += 1 + usize::from(if a & i.k != 0 { i.jt } else { i.jf }),
+                0x06 => return i.k,
+                code => panic!("opcode {code:#x} is not one the filter uses"),
+            }
+        }
+    }
+
+    /// The filter's decisions, read off the program itself (`docs/24` points
+    /// 31, 32, 47): every path-opening syscall trapped, `io_uring` refused with
+    /// `EPERM`, a foreign arch and the x32 bit refused with `ENOSYS`, the rest
+    /// allowed.
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn the_filter_program_decides_by_arch_and_number() {
+        const I386: u32 = 0x4000_0003; // AUDIT_ARCH_I386
+        let program = super::filter_program();
+        let native = super::NATIVE_AUDIT_ARCH;
+        let nr = |n: i64| u32::try_from(n).unwrap();
+        let enosys = super::SECCOMP_RET_ERRNO | u32::try_from(libc::ENOSYS).unwrap();
+        let eperm = super::SECCOMP_RET_ERRNO | u32::try_from(libc::EPERM).unwrap();
+        for trapped in [
+            libc::SYS_open,
+            libc::SYS_openat,
+            libc::SYS_openat2,
+            libc::SYS_creat,
+            libc::SYS_open_by_handle_at,
+        ] {
+            assert_eq!(
+                run_filter(&program, native, nr(trapped)),
+                super::SECCOMP_RET_USER_NOTIF,
+                "syscall {trapped} is not trapped"
+            );
+        }
+        for refused in [
+            libc::SYS_io_uring_setup,
+            libc::SYS_io_uring_enter,
+            libc::SYS_io_uring_register,
+        ] {
+            assert_eq!(
+                run_filter(&program, native, nr(refused)),
+                eperm,
+                "syscall {refused}"
+            );
+        }
+        assert_eq!(
+            run_filter(&program, native, nr(libc::SYS_read)),
+            super::SECCOMP_RET_ALLOW
+        );
+        // i386: `open` is 5 and `openat` 295 there; any number is refused.
+        for n in [5, 295, 3, 252] {
+            assert_eq!(run_filter(&program, I386, n), enosys, "i386 syscall {n}");
+        }
+        // x32 shares the native arch and sets bit 30 on its numbers.
+        assert_eq!(
+            run_filter(&program, native, 0x4000_0000 | nr(libc::SYS_openat)),
+            enosys
+        );
+    }
+
+    /// `io_uring` is refused in the kernel and nobody is woken (`docs/24`
+    /// point 31): its ring opens files without entering any trapped syscall.
+    #[test]
+    fn io_uring_setup_is_refused_in_the_kernel_and_wakes_no_one() {
+        use std::os::fd::AsFd as _;
+
+        let (pid, parent, child_end) = supervised(|_| {
+            let mut params = [0_u8; 120]; // struct io_uring_params
+                                          // SAFETY: `io_uring_setup` with a buffer of the struct's size.
+            let ring = unsafe { libc::syscall(libc::SYS_io_uring_setup, 4, params.as_mut_ptr()) };
+            // SAFETY: errno immediately after the call it describes.
+            let errno = unsafe { *libc::__errno_location() };
+            i32::from(ring < 0 && errno == libc::EPERM)
+        });
+        drop(child_end);
+        let listener = recv_fd(parent.as_fd()).expect("the listener");
+        let mut seen = 0;
+        super::serve_notifications_with(listener.as_fd(), |_, _| true, |_, _, _| seen += 1)
+            .expect("the supervisor");
+        assert_eq!(reap(pid), 1, "io_uring_setup was not refused with EPERM");
+        assert_eq!(seen, 0, "io_uring woke the supervisor {seen} time(s)");
+    }
+
+    /// A syscall of a foreign ABI is refused with `ENOSYS` before it runs
+    /// (`docs/24` point 32): an i386 `open` through `int 0x80`, and an x32
+    /// `openat` with the x32 bit set. Allowed, the i386 one opened an
+    /// escalate-class file with nobody asked.
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn a_syscall_of_a_foreign_abi_gets_enosys() {
+        use std::os::fd::AsFd as _;
+
+        let (pid, parent, child_end) = supervised(|_| {
+            let path = b"/etc/hostname\0";
+            // i386 pointer arguments are truncated to 32 bits, so the path
+            // lives in a page below 4 GiB.
+            // SAFETY: an anonymous private mapping, checked below.
+            let page = unsafe {
+                libc::mmap(
+                    std::ptr::null_mut(),
+                    4096,
+                    libc::PROT_READ | libc::PROT_WRITE,
+                    libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_32BIT,
+                    -1,
+                    0,
+                )
+            };
+            if page == libc::MAP_FAILED {
+                return 100;
+            }
+            // SAFETY: copying 14 bytes into the page just mapped, 4096 long.
+            unsafe { std::ptr::copy_nonoverlapping(path.as_ptr(), page.cast::<u8>(), path.len()) };
+            let low = u32::try_from(page as usize).unwrap_or(0);
+            let i386: i32;
+            // SAFETY: an i386 `open(path, O_RDONLY)` through `int 0x80`. rbx is
+            // reserved, so it is saved and restored around the call; the kernel
+            // zeroes r8–r11 on this path, so they are declared clobbered.
+            unsafe {
+                std::arch::asm!(
+                    "push rbx",
+                    "mov ebx, {p:e}",
+                    "int 0x80",
+                    "pop rbx",
+                    p = in(reg) low,
+                    inlateout("eax") 5_i32 => i386,
+                    in("ecx") 0,
+                    in("edx") 0,
+                    out("r8") _,
+                    out("r9") _,
+                    out("r10") _,
+                    out("r11") _,
+                );
+            }
+            // SAFETY: an x32 `openat` of a NUL-terminated path.
+            let x32 = unsafe {
+                libc::syscall(
+                    0x4000_0000 | libc::SYS_openat,
+                    libc::AT_FDCWD,
+                    path.as_ptr(),
+                    0,
+                )
+            };
+            // SAFETY: errno immediately after the call it describes.
+            let x32_errno = unsafe { *libc::__errno_location() };
+            i32::from(i386 == -libc::ENOSYS)
+                | (i32::from(x32 < 0 && x32_errno == libc::ENOSYS) << 1)
+        });
+        drop(child_end);
+        let listener = recv_fd(parent.as_fd()).expect("the listener");
+        let mut seen = 0;
+        super::serve_notifications_with(listener.as_fd(), |_, _| true, |_, _, _| seen += 1)
+            .expect("the supervisor");
+        assert_eq!(
+            reap(pid),
+            3,
+            "bit 0: i386 got ENOSYS; bit 1: x32 got ENOSYS"
+        );
+        assert_eq!(seen, 0, "a foreign-ABI syscall reached the supervisor");
+    }
+
+    /// `creat` and `open_by_handle_at` are trapped and refused by name
+    /// (`docs/24` point 47). Untrapped, `creat` made an escalate-class file
+    /// with nobody asked.
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn creat_and_open_by_handle_at_are_trapped_and_refused_by_name() {
+        use std::os::fd::AsFd as _;
+
+        let dir = scratch("creat");
+        let target = dir.join("made");
+        let target_c = cstr(&target);
+        let (pid, parent, child_end) = supervised(|_| {
+            // SAFETY: a NUL-terminated path that outlives the call.
+            let made = unsafe { libc::syscall(libc::SYS_creat, target_c.as_ptr(), 0o600) };
+            // SAFETY: errno immediately after the call it describes.
+            let creat_errno = unsafe { *libc::__errno_location() };
+            // A `struct file_handle` with no handle bytes: never valid, so a
+            // kernel that saw it would refuse it, but never with EACCES.
+            let handle = [0_u32; 2];
+            // SAFETY: `open_by_handle_at` with a buffer of the struct's header.
+            let by_handle = unsafe {
+                libc::syscall(
+                    libc::SYS_open_by_handle_at,
+                    libc::AT_FDCWD,
+                    handle.as_ptr(),
+                    0,
+                )
+            };
+            // SAFETY: as above.
+            let handle_errno = unsafe { *libc::__errno_location() };
+            i32::from(made < 0 && creat_errno == libc::EACCES)
+                | (i32::from(by_handle < 0 && handle_errno == libc::EACCES) << 1)
+        });
+        drop(child_end);
+        let listener = recv_fd(parent.as_fd()).expect("the listener");
+        let mut reasons = Vec::new();
+        super::serve_notifications_with(
+            listener.as_fd(),
+            |_, _| true,
+            |_, _, why| reasons.push(why.unwrap_or("").to_owned()),
+        )
+        .expect("the supervisor");
+        assert_eq!(
+            reap(pid),
+            3,
+            "bit 0: creat refused with EACCES; bit 1: open_by_handle_at refused with EACCES"
+        );
+        assert!(!target.exists(), "creat made the file");
+        assert!(
+            reasons.iter().any(|r| r == "O_CREAT"),
+            "creat's refusal did not name O_CREAT: {reasons:?}"
+        );
+        assert!(
+            reasons.iter().any(|r| r.contains("open_by_handle_at")),
+            "open_by_handle_at's refusal did not name it: {reasons:?}"
+        );
     }
 }

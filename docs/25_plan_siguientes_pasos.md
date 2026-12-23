@@ -35,28 +35,30 @@ closes, so an interrupted session resumes at the first step that is not done.
 
 **Estado:** PENDIENTE
 
-- **Why:** the host run shows the bypass on kernel 7.3. The guest run on 6.8 is the measurement of
-  record (`docs/24` point 32).
+- **Why:** on the host (kernel 7.3), the i386 open bypassed the trap before `docs/24` point 32 and
+  is refused after it. The guest run on 6.8, with the shipped binaries, is the measurement of record.
 - **Who:** the owner.
 - **Commands:**
   ```bash
   sh tools/sensor-study-batch/build_m6_probe.sh --check
   cargo xtask vm run ubuntu-24.04 --with-dist -- "$(cat tools/sensor-study-batch/m6_compat_syscalls.sh)"
   ```
-- **Predicted:** native `TRAPPED`, i386 `BYPASS`, x32 `n/a`.
+- **Predicted:** native `TRAPPED`, i386 `REFUSED (res -38)`, x32 `REFUSED (res -38)`.
 - **Then:** the agent records the result in `docs/24` point 32 and the measurement table.
 
 ## Step 2 — Close the holes in shipped code: `docs/24` points 31, 32 and 45–49
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
 
 - **Why:** they concern `aisme run --trap-openat`, which exists today, and each is measured (M6, M8).
   Point 31: `io_uring` skips the trap. Point 32: a non-native ABI skips it. Point 45: trap mode
   refuses directory opens, so Python, `ls` and `find` cannot run. Point 47: `creat` and
   `open_by_handle_at` skip it. Point 48: a FIFO holds the supervisor. Point 49: flags such as
   `O_NOFOLLOW` are ignored. Point 46: the README says what the trap does and does not do.
-- **Amplified 2026-12-23.** Next: `/challenge-implementar docs/24` for these seven points, a commit
-  by the owner, then `/challenge-revision`.
+- **Amplified and implemented 2026-12-23.** Every acceptance holds on the host (M6, M8). Next:
+  `/challenge-revision docs/24` for these seven points, and the guest run of M6 (step 1).
+- **Found on the way:** `docs/24` point 50, a red `xtask` test since the fixture was sealed, fixed in
+  the same run; and point 51, a commit gate that runs no tests, open.
 
 ## Step 3 — Implement `docs/22`'s amplified points
 

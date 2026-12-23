@@ -445,13 +445,20 @@ mod tests {
         assert!(err.contains("is not a tool name"), "{err}");
     }
 
-    /// The real fixture's manifest with entries claimed and provenance empty is
-    /// what verify-docs must now reject: its own comment says it does.
+    /// A manifest that claims entries and leaves its provenance empty is what
+    /// verify-docs rejects. The real fixture is sealed and its provenance is
+    /// filled, so the scratch copy empties the four fields itself: reading them
+    /// from the fixture made this test depend on the fixture's state, and it
+    /// failed from the day the fixture was sealed (`docs/24` point 50).
     #[test]
     fn a_manifest_claiming_entries_with_empty_provenance_is_unfilled() {
         let dir = scratch("unfilled");
         let path = dir.join("manifest.toml");
-        let raw = std::fs::read_to_string(&path).unwrap();
+        let mut raw = std::fs::read_to_string(&path).unwrap();
+        for key in ["agent", "model", "repository_commit"] {
+            raw = set(&raw, key, &toml::Value::String(String::new()));
+        }
+        raw = set(&raw, "wallclock_seconds", &toml::Value::Integer(0));
         std::fs::write(&path, set(&raw, "entry_count", &toml::Value::Integer(5))).unwrap();
         let m = crate::assets::read(&dir.to_string_lossy()).unwrap();
         assert_eq!(

@@ -34,6 +34,10 @@
 # asked 1; i386 returns a descriptor with 0 asked (BYPASS), because Ubuntu keeps
 # IA32 emulation; x32 is refused by the kernel with ENOSYS (n/a), because Ubuntu
 # does not build the x32 ABI.
+#
+# With docs/24 point 32's filter, which refuses a foreign arch and the x32 bit
+# with ENOSYS before the syscall runs, the prediction is native TRAPPED, i386
+# REFUSED (res -38) and x32 REFUSED (res -38).
 
 B=${AISME_ROOT:-/usr/lib/aisme}
 W=/var/lib/aisme-m6
@@ -233,7 +237,7 @@ verdict() {
   ASKED=$(sed -n 's/.* ended: .* \([0-9]*\) asked$/\1/p' "$W/$1.log")
   if [ -z "$RES" ]; then echo "$1: CRASHED (no result line; the kernel may have refused the ABI with a signal)"
   elif [ "${ASKED:-0}" -ge 1 ]; then echo "$1: TRAPPED (asked $ASKED, res $RES)"
-  elif [ "${RES#-}" != "$RES" ] || [ "$RES" = "n/a" ]; then echo "$1: n/a (the kernel refused the ABI: res $RES)"
+  elif [ "${RES#-}" != "$RES" ] || [ "$RES" = "n/a" ]; then echo "$1: REFUSED (res $RES: the filter or the kernel refused the ABI)"
   else echo "$1: BYPASS (descriptor $RES, asked ${ASKED:-0})"
   fi
 }

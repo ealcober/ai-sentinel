@@ -18,14 +18,17 @@ to read it.
 
 ## In flight
 
-**M6 in a guest** (`docs/25` step 1). The host run shows the bypass; the guest run on 6.8 is owed.
+**M6 in a guest** (`docs/25` step 1). On the host the i386 open bypassed the trap and, with `docs/24`
+point 32's filter, is refused; the guest run on 6.8 is owed.
 The rebuilt script embeds a static probe (sha256 `5a98d31ec1573b15`); `build_m6_probe.sh --check`
 says whether the embedded bytes still match `m6_probe.c`.
 
 ## Read before changing anything
 
-- **A harness under `--trap-openat` is a static binary,** never Python: Python cannot start there
-  (`trap-mode-refuses-directories`). M6's first guest run measured nothing for that reason.
+- **A harness under `--trap-openat` checks its control arm first,** and measures one open with a
+  static binary, so nothing else in the process is trapped (`trap-mode-refuses-directories`). M6's
+  first guest run, in Python, measured nothing: trap mode refused directory opens then, and Python
+  could not start.
 - **`aisme run` can be reproduced on the host for diagnosis.** It is Landlock and seccomp in user
   space, with no BPF, as GATE F2's enforcement lines were run. Anything that loads BPF stays in a
   guest (`I-12`).

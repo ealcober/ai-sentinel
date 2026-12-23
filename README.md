@@ -39,7 +39,7 @@ A working **walking skeleton**, phase F2 of eleven. What follows is what runs to
 | Capability | State | Evidence |
 |---|---|---|
 | Policy compiler (AISME-PL → compiled rules, per-session `${workspace}` / `${home}` bindings) | **works** | `cargo test --workspace` · `deploy/policy/skeleton.aisme` |
-| Kernel enforcement, file opens (seccomp user-notification; the decision is taken on what the descriptor *names*, never on the path a caller typed) | **works** | `cargo xtask test-skeleton` |
+| Kernel enforcement, file opens (seccomp user-notification on `open`, `openat`, `openat2`, `creat` and `open_by_handle_at`; `io_uring` and syscalls of a foreign ABI refused in the filter; the decision is taken on what the descriptor *names*, never on the path a caller typed) | **works** | `cargo xtask test-skeleton` |
 | Kernel enforcement, write scope (one Landlock ruleset applied before `exec`, inherited by the whole tree) | **works** | measured: a write outside the scope is denied in kernel with **no supervisor woken** |
 | Session supervision (`aisme run` is the session's own ancestor, so every descendant is supervised; no component holds a capability) | **works** | `ADR-09` · `crates/aisme-cli/tests/session.rs` |
 | Intent plane (`aisme declare` as a pre/post-tool hook; start and end of each tool call) | **works** | 1 ms per call, measured |
@@ -80,15 +80,18 @@ writes — so they hold for scripted runs, and an interactive agent gets the wri
 | read credentials (`~/.aws/credentials`) | the call is **held** and a human answers in the terminal; the answer is obeyed both ways | escalation, terminal adjudicator |
 | write or delete outside the project | refused **in the kernel**, no supervisor woken | Landlock write scope |
 | reach a denied file **through a symlink** | refused — the decision is taken on what the descriptor *names*, never on the path typed | locate with `O_PATH`, then decide |
-| use `open` or `openat2` instead of `openat` | trapped too; `openat2` is refused outright | all three path-opening syscalls are filtered |
+| use another syscall to open a path (`open`, `openat2`, `creat`, `open_by_handle_at`, `io_uring`, a 32-bit or x32 syscall) | trapped, or refused in the kernel; `openat2`, `creat` and `open_by_handle_at` are refused outright | the filter traps every path-opening syscall and refuses `io_uring` and foreign ABIs |
 | escape through a child, a grandchild, a shell three deep | supervised all the way down | `aisme run` is the session's ancestor |
 | switch off its own approvals (`--dangerously-skip-permissions` and similar) | **no verdict changes** | the policy never consults the agent |
 | be refused a file and hope nobody notices (any `EACCES`/`EPERM` on `openat`) | the denial is **recorded** with its path and `errno`, marked as inferred, even when no supervisor was woken | `aisme-agentd --sensor`, `sys_exit_openat` (measured in a guest) |
 
 **Not yet, and said plainly:** blocking network egress (the cgroup connect hook is phase `F3`);
 catching an action that contradicts what the agent *declared* it would do (the correlation engine is
-`F5`); seeing prompts and tool results before TLS (`F4`). The intent plane already records every
-declaration beside every action — what is unbuilt is the engine that judges the pair.
+`F5`); seeing prompts and tool results before TLS (`F4`); recording a file opened through
+`io_uring`, which the sensor's syscall tracepoints do not see (trap mode refuses `io_uring`; a
+scope-only session and the sensor's record do not cover it, `docs/23` point 1). The intent plane
+already records every declaration beside every action — what is unbuilt is the engine that judges
+the pair.
 
 ## Install
 
@@ -172,7 +175,9 @@ that write (`docs/22` point 34; the fix is `F3.OB.11`).
 **`--trap-openat` is not for interactive agents yet.** It puts every file open in front of the
 policy, which is what makes the deny and escalate rules work — and today it refuses **every open for
 writing, even inside the scope**, because the supervisor only reproduces read-mode opens faithfully.
-Use it for scripted runs and testing. Widening the supervisor to the write class is one of the
+It reproduces read-only opens of files and directories as the caller asked for them, refuses writes,
+FIFOs and `io_uring`, and runs native 64-bit programs only: a 32-bit program gets `ENOSYS` from its
+first syscall. Use it for scripted runs and testing. Widening the supervisor to the write class is one of the
 routes costed for `F3.EN.11`/`F3.EN.12`, and the choice among them is still open.
 
 **3. Install the intent hook** — optional, and it is what lets AISME attribute each action to the

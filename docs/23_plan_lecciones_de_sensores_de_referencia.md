@@ -26,7 +26,7 @@ built or run. Citations read `repo@commit:path:line`.
 | `SigmaHQ/sigma` | `7e5653f` | rules: Detection Rule License 1.1, attribution required; the specification is public domain (`sigma@7e5653f:LICENSE`) | rules, with attribution |
 
 **Two files.** The points are numbered once across this file and `docs/24`. Points 1–22 are here, and
-points 23–49, the order of work, the measurements, the fallen claims and the register are in
+points 23–51, the order of work, the measurements, the fallen claims and the register are in
 `docs/24`. A point number names one point in either file.
 
 **Relation to other plans.** Nothing here enters F2: its out-of-scope list is binding. The points
@@ -564,5 +564,5 @@ the plan:
 
 ---
 
-**Continued in `docs/24`:** points 23–49, the order of work, the measurement batch, the fallen
+**Continued in `docs/24`:** points 23–51, the order of work, the measurement batch, the fallen
 claims and the register of claims not verified.

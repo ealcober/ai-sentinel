@@ -2,9 +2,9 @@
 
 **Written 2026-12-23.** The second of two files of one study. `docs/23` holds its frame: the sources
 with their commits and licences, the question reformulated as five measurable ones, what AISME
-already has, what is rejected and why, and points 1–22. This file holds points 23–49, the order of
-work, the measurement batch, the fallen claims and the register. Points 45–49 emerged from the
-measurements and follow 44 here. A point number names one point in either file.
+already has, what is rejected and why, and points 1–22. This file holds points 23–51, the order of
+work, the measurement batch, the fallen claims and the register. Points 45–51 emerged from the
+measurements and the implementation, and follow 44 here. A point number names one point in either file.
 
 Every point is `PENDIENTE`. Each goes through `challenge-ampliar` before any implementation, and
 every kernel claim it rests on is in the measurement batch or the register, not in the prose.
@@ -136,7 +136,7 @@ remedy (A) for point 40 on 2026-12-23.
 
 ## Point 31 — The escalate trap does not see `io_uring`, so an escalate-class open can skip the question
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
 
 - **Source:** codex's sandbox denies `io_uring_setup`, `io_uring_enter` and `io_uring_register` with
   `EPERM` in every filter mode (`codex@254fb63:codex-rs/linux-sandbox/src/seccomp.rs:155-157`), *"to
@@ -202,13 +202,22 @@ for interactive agents (README), and register item 9 stays open until a runtime 
 - **Acceptance:** `cargo test -p aisme-linux seccomp` passes with both tests, and
   `cargo xtask test-skeleton` still passes. On the host, `tools/sensor-study-batch/trap_probe.c`'s
   `uring` mode under trap mode prints `res=-1` and the session `0 asked` (M8).
+- **Measured at implementation, 2026-12-23:** `cargo test -p aisme-linux`: 55 passed, among them
+  `the_filter_program_decides_by_arch_and_number` and
+  `io_uring_setup_is_refused_in_the_kernel_and_wakes_no_one`; clippy clean; `cargo xtask
+  test-skeleton`: `PASS`. On the host: `uring: probe: uring res=-1 · ended: 0 delivered, 0 denied, 0
+  asked`, `-1` being `EPERM`.
+- **As built:** `filter_program()` emits load-arch, the arch check, load-nr, the x32 check, five
+  traps, three `EPERM` refusals and four returns. The comment *"Three syscalls open a path"* moved to
+  the `TRAPPED` list's doc, extended with `creat`'s measurement; `install_openat_filter`'s doc, which
+  said one syscall was trapped, describes the program.
 
 **5. Documentation.** Point 46 carries the README. The filter's doc comment names the three lists and
 why each errno is the one it is.
 
 ## Point 32 — Syscalls of another ABI pass the escalate trap untrapped
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
 
 - **Source:**
   - codex's filter adds every rule again with the x32 bit set, because *"x32 shares
@@ -284,6 +293,11 @@ without the ABI. `I-19`: the degradation is named in the README (point 46): *tra
   notifications.
 - **Acceptance:** `cargo test -p aisme-linux seccomp` passes; M6 on the host and in a guest prints
   native `TRAPPED`, i386 `REFUSED (res -38)`, x32 `REFUSED (res -38)`.
+- **Measured at implementation, 2026-12-23:** `a_syscall_of_a_foreign_abi_gets_enosys` passes (an i386
+  `open` through `int 0x80` and an x32 `openat` both get `-ENOSYS`, and the supervisor is never
+  woken). M6 on the host, kernel 7.3, with the probe at sha256 `5a98d31ec1573b15`: `native: TRAPPED
+  (asked 1, res -13)`, `i386: REFUSED (res -38)`, `x32: REFUSED (res -38)`. The guest run on 6.8 is
+  `docs/25` step 1.
 
 **5. Documentation.** Point 46 carries the README. `docs/ai/memory/a-foreign-abi-skips-the-trap.md`
 describes the filter's rule in the present tense, keeps the measurement as its source, and keeps
@@ -482,7 +496,7 @@ the lesson for any new filter.
 
 ## Point 45 — `--trap-openat` refuses directory opens, so Python, `ls` and `find` cannot run under it
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
 
 - **Emerged 2026-12-23 from M6's first guest run,** which printed denials and no result for every
   session, including the native control. Reproduced on the host, where `aisme run` needs no BPF:
@@ -545,6 +559,12 @@ write-mode or temporary-file directory open stays refused by name.
 - **Acceptance:** `cargo test -p aisme-linux seccomp` passes; on the host, under
   `aisme run --scope / --trap-openat`, `ls /etc` and `python3 -I -c pass` exit 0, where today they
   exit 2 and 1 (M8).
+- **Measured at implementation, 2026-12-23:** `cargo test -p aisme-linux seccomp`: 16 passed, among
+  them `a_read_only_directory_open_is_reproduced` (three entries listed through the handed
+  descriptor) and `o_directory_on_a_file_answers_enotdir`; clippy clean. On the host, under
+  `aisme run --scope / --trap-openat`: `ls /etc` exit 0 (7 delivered, 0 denied); `python3 -I -c pass`
+  exit 0 (18 delivered, 10 denied, every denial *"there is no such file"*); `find /etc/ssl -maxdepth
+  1` exit 0; `trap_probe dir` `res=3`.
 
 **5. Documentation.** Point 46 carries the README. `docs/ai/memory/trap-mode-refuses-directories.md`
 is rewritten to the present: trap mode reproduces read-only directory opens, and the harness lesson
@@ -552,7 +572,7 @@ stays, renamed in its description to what remains true (a control arm is checked
 
 ## Point 46 — The README states trap mode's protection without its limits
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
 
 - **Emerged 2026-12-23 from points 31, 32 and 45.** The README's status table marks *"Kernel
   enforcement, file opens (seccomp user-notification …)"* as **works** (`README.md:42`). Its *What it
@@ -586,15 +606,26 @@ does not exist:
   a 32-bit program gets `ENOSYS` from its first syscall."*
 - *Known gaps*: one row, *"`io_uring` opens are not seen by the sensor"* (`docs/23` point 1, M1),
   with *"trap mode refuses `io_uring`; scope-only sessions and the sensor's record do not cover it"*.
+  **Corrected at implementation:** the README has no *Known gaps* table; its list of what is not
+  covered is the *"Not yet, and said plainly"* paragraph after *What it stops today*
+  (`README.md:88`), and the sentence goes there.
 
 **4. Tests.** No code. **Acceptance:** `cargo xtask verify-docs` passes, and each README sentence
 above names a behaviour a test of points 31, 32, 45, 47, 48 or 49 asserts.
+- **Measured at implementation, 2026-12-23:** `cargo xtask verify-docs` `PASS`. Each sentence maps
+  to a test: the status row and the *"another syscall"* row to
+  `the_filter_program_decides_by_arch_and_number`, `creat_and_open_by_handle_at_are_trapped_and_refused_by_name`,
+  `io_uring_setup_is_refused_in_the_kernel_and_wakes_no_one` and `a_syscall_of_a_foreign_abi_gets_enosys`;
+  the trap-mode sentence to `a_read_only_directory_open_is_reproduced`,
+  `o_nofollow_on_a_symbolic_link_answers_eloop`, `the_handed_descriptor_is_close_on_exec_only_when_asked`
+  and `a_fifo_is_refused_by_name_and_does_not_hold_the_supervisor`; the `io_uring` sensor sentence to
+  M1.
 
 **5. Documentation.** This point is the documentation.
 
 ## Point 47 — `creat` and `open_by_handle_at` open a path without being trapped
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
 
 - **Emerged 2026-12-23 reading the filter for points 31 and 32.** The filter traps three numbers
   (`seccomp.rs:252-303`). x86-64 has two more syscalls that open a path: `creat` (85), and
@@ -628,12 +659,17 @@ two numbers in point 31's `TRAPPED` list and one decode line.
   not exist; `open_by_handle_at` returns `-1` and the record names it.
 - **Acceptance:** `cargo test -p aisme-linux seccomp` passes; `trap_probe creat` under trap mode on
   the host prints `res=-1`, the file is absent, and the session `0 delivered, 1 denied` (M8).
+- **Measured at implementation, 2026-12-23:** `creat_and_open_by_handle_at_are_trapped_and_refused_by_name`
+  passes (both `EACCES`, the file absent, the records `O_CREAT` and *"a shape this supervisor cannot
+  reproduce (open_by_handle_at)"*). On the host: `creat: probe: creat res=-13 · ended: 0 delivered, 1
+  denied, 0 asked · file absent`. The acceptance's `res=-1` meant "refused"; the probe prints the
+  errno, `EACCES`.
 
 **5. Documentation.** Point 46's README rows name both syscalls.
 
 ## Point 48 — A FIFO in the session holds the supervisor, and every open of the session with it
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
 
 - **Emerged 2026-12-23 reading `open_located`** (`seccomp.rs:911-927`): it reopens the located file
   with `O_RDONLY`, and a FIFO opened for reading blocks until a writer appears.
@@ -667,12 +703,18 @@ writer appears"*.
   serving; the record names the FIFO.
 - **Acceptance:** `cargo test -p aisme-linux seccomp` passes; `trap_probe fifo` on the host returns
   within 2 s with `res=-1` (M8).
+- **Measured at implementation, 2026-12-23:** `cargo test -p aisme-linux seccomp`: 17 passed, among
+  them `a_fifo_is_refused_by_name_and_does_not_hold_the_supervisor`; clippy clean. On the host:
+  `fifo: exit 0 in 0s · probe: fifo res=-13 · ended: 0 delivered, 1 denied, 0 asked`. The refusal is
+  `EACCES` (`-13`), which the acceptance's `res=-1` meant as "refused"; the probe prints the errno.
+- **As built:** the type checks live in `fn refused_by_type(kind, nofollow)`, beside point 49's
+  `ELOOP`, because the supervisor loop went past clippy's 100-line limit with both inline.
 
 **5. Documentation.** Point 46's trap-mode sentence names FIFOs.
 
 ## Point 49 — The supervisor ignores flags that change what an open means, `O_NOFOLLOW` among them
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
 
 - **Emerged 2026-12-23 reading `reproducible`** (`seccomp.rs:738-765`): it refuses six named flags
   and passes every other bit, while the supervisor locates with `O_PATH | O_CLOEXEC` and reopens
@@ -689,12 +731,16 @@ asked for is worse than a refusal (`seccomp.rs:729-733`). A denylist of six flag
 rule as the kernel adds flags. An allowlist can: the flags the supervisor reproduces exactly pass,
 and every other bit is refused by name.
 - **Reproduced exactly:** `O_RDONLY`; `O_CLOEXEC`, by setting `newfd_flags` only when asked;
-  `O_NONBLOCK` and `O_NOCTTY`, passed to the reopen; `O_LARGEFILE`, a no-op on 64-bit; `O_DIRECTORY`
+  `O_NONBLOCK`, `O_NOCTTY` and `O_NOATIME`, passed to the reopen; `O_LARGEFILE`, a no-op on 64-bit; `O_DIRECTORY`
   (point 45); `O_NOFOLLOW`, by locating with it and answering `ELOOP` when the located descriptor is
   a symbolic link, which is what the kernel answers.
 - **Refused by name:** `O_CREAT`, `O_TRUNC`, `O_APPEND`, `O_EXCL`, `O_PATH`, `O_TMPFILE`, `O_DIRECT`,
-  `O_NOATIME`, `O_SYNC`, `O_DSYNC`, `O_ASYNC`, write modes, and any other bit as *"an unrecognised
-  flag bit"*.
+  `O_SYNC`, `O_DSYNC`, `O_ASYNC`, write modes, and any other bit as *"an unrecognised flag bit"*.
+- **Corrected at implementation, 2026-12-23: `O_NOATIME` is reproduced, not refused.** Refusing it
+  risks a false positive (`I-15`) for tools that read with it, and it can be reproduced exactly: the
+  reopen runs as the caller's own user, so the kernel's owner check gives the same answer, and its
+  `EPERM` is passed back as the caller's. `O_LARGEFILE` is accepted in the kernel's spelling,
+  `0o100000`, as well as glibc's `0` (`libc-0.2.189`, `gnu/b64/mod.rs:194`).
 - **Harm today:** yes, measured for `O_NOFOLLOW`. **Bias:** optimistic, towards a security the
   caller believes it has. **Falsified by:** the same run returning `-ELOOP` with today's code.
 
@@ -707,20 +753,25 @@ the kernel does.
 - `reproducible(dirfd, flags)`: masks tested first (`O_TMPFILE`, then `O_SYNC` before `O_DSYNC`),
   then the named flags, then the access mode must be `O_RDONLY`, then
   `flags & !(REPRODUCED | O_ACCMODE) != 0` refuses as *"an unrecognised flag bit"*. `REPRODUCED =
-  O_CLOEXEC | O_NONBLOCK | O_NOCTTY | O_LARGEFILE | O_DIRECTORY | O_NOFOLLOW`.
+  O_CLOEXEC | O_NONBLOCK | O_NOCTTY | O_NOATIME | O_NOFOLLOW | O_LARGEFILE | KERNEL_O_LARGEFILE`, and
+  point 45 adds `O_DIRECTORY`.
 - `locate_errno(pid, path, nofollow)`: adds `O_NOFOLLOW` to the `O_PATH` locate when asked. In
   `serve_notifications_with`, after locating, an `fstat` showing `S_ISLNK` with `O_NOFOLLOW` asked
   answers `ELOOP` and records *"the final component is a symbolic link and O_NOFOLLOW was asked"*.
   This shares point 48's `fstat`.
-- `open_located(located, flags)` passes `flags & (O_NONBLOCK | O_NOCTTY | O_DIRECTORY)`.
+- `open_located(located, flags)` passes `flags & (O_NONBLOCK | O_NOCTTY | O_NOATIME)` (point 45 adds
+  `O_DIRECTORY`) and returns the reopen's errno; an `EPERM` with `O_NOATIME` asked is answered
+  `EPERM`, and other reopen failures keep `EACCES`.
 - `respond_with_fd(listener, id, fd, cloexec)` sets `newfd_flags` to `O_CLOEXEC` only when
   `cloexec`, which is `flags & O_CLOEXEC != 0`.
 - The `reproducible` doc comment (*"Limit one of `Q-13`"*) is rewritten to describe the allowlist, and
   the commit says so.
 
 **4. Tests.**
-- Changed: `a_flag_outside_the_subset_is_denied_by_name` gains `O_DIRECT`, `O_NOATIME`, `O_SYNC`,
-  `O_EXCL` and one unassigned bit, each refused by name, and loses `O_DIRECTORY` (point 45).
+- Changed: `a_flag_outside_the_subset_is_denied_by_name` gains `O_DIRECT`, `O_SYNC`, `O_DSYNC`,
+  `O_EXCL`, `O_ASYNC`, `O_TMPFILE` and one unassigned bit, each refused by name, and accepts
+  `O_NOFOLLOW | O_NONBLOCK | O_NOCTTY | O_NOATIME` with the kernel's `O_LARGEFILE`. Point 45 removes
+  `O_DIRECTORY` from the refused list.
 - New, supervised child: `o_nofollow_on_a_symbolic_link_answers_eloop`: a link in a temporary
   directory, opened with `O_NOFOLLOW`, returns `-1` and `errno == ELOOP`; the target opened with
   `O_NOFOLLOW` is delivered.
@@ -728,9 +779,47 @@ the kernel does.
   `O_CLOEXEC`; `fcntl(fd, F_GETFD) & FD_CLOEXEC` matches each.
 - **Acceptance:** `cargo test -p aisme-linux seccomp` passes; `trap_probe nofollow` on the host under
   trap mode prints `res=-40`, as it does outside a session (M8).
+- **Measured at implementation, 2026-12-23:** `cargo test -p aisme-linux seccomp`: 14 passed, among
+  them `o_nofollow_on_a_symbolic_link_answers_eloop` and
+  `the_handed_descriptor_is_close_on_exec_only_when_asked`; clippy clean. On the host:
+  `nofollow: probe: nofollow res=-40 · ended: 0 delivered, 1 denied, 0 asked`.
 
 **5. Documentation.** The `reproducible` doc comment, and point 46's README sentence, which says trap
 mode reproduces read-only opens as the caller asked for them.
+
+
+## Point 50 — An `xtask` test still expects the reference fixture's provenance to be empty
+
+**Estado:** IMPLEMENTADO
+
+- **Emerged 2026-12-23 from `challenge-implementar`'s baseline** (`cargo test --workspace`: 440 passed,
+  1 failed, before any change). `seal::tests::a_manifest_claiming_entries_with_empty_provenance_is_unfilled`
+  copies the real fixture's `manifest.toml` (`xtask/src/seal.rs:332-336`) and asserts its provenance
+  fields are unfilled (`:457`). Since the fixture was sealed (`c8af5c1`), they are filled, so the test
+  fails.
+- **Why nothing caught it:** the commit gate's toolchain steps are `cargo fmt`, `cargo clippy`,
+  `cargo deny` and the secret scan, as every gate run in this session printed. No step runs the test
+  suite.
+- **Harm today:** a red test on `main` that every baseline must carry. **Bias:** towards a suite
+  nobody trusts. **Falsified by:** the test passing on today's tree.
+- **Resolved in the same run, because it blocked the commit:** a red test is a FAIL, and a FAIL is
+  fixed before committing, never carried. The test empties the four provenance fields in its scratch
+  copy (`set` for `agent`, `model`, `repository_commit`, `wallclock_seconds`) instead of reading
+  them from the sealed fixture, and its comment says why. **Measured:** `cargo test -p xtask seal`:
+  7 passed; `cargo test --workspace`: 450 passed, 0 failed. The gate's half is point 51.
+
+## Point 51 — The commit gate runs no tests
+
+**Estado:** PENDIENTE
+
+- **Emerged 2026-12-23 with point 50.** `gate --level commit` runs the Annex H members and four
+  toolchain steps, `cargo fmt`, `cargo clippy`, `cargo deny` and the secret scan, as every gate run
+  in this session printed. A test that turns red reaches `main` without a word.
+- **Harm today:** point 50 sat red for a day. **Bias:** towards a suite nobody trusts.
+  **Falsified by:** a gate level below `pr` that runs `cargo test --workspace`.
+- **To amplify:** whether the commit level runs `cargo test --workspace` within its 10-minute budget
+  (`CLAUDE.md`, *Build and verify*), measured on this machine, or whether the `pr` level carries it
+  and the session protocol says when to run it.
 
 ---
 

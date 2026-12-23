@@ -2526,7 +2526,7 @@ seal`: 7 passed. `verify-docs`: PASS.
 - the manifest holds the agent, model, commit, duration and counts.
 ## Point 40 — The in-flight rule can credit a call with a helper the agent spawns during it
 
-**Estado:** BLOQUEO
+**Estado:** AMPLIADO
 
 **Emerged while reading attempt 5's attribution before committing the fixture.** Point 28's rule
 gives an action to the single in-flight call when the agent's child it descends from was born at or
@@ -2614,10 +2614,11 @@ with the next run on this plan.
 **2. Verification.** (A) is safe, testable and conservative. (B) is clear but leaves a known
 optimistic error in a published ground truth.
 
-**BLOQUEO:** the owner decides between (A) and (B). The choice changes how the published fixture
-defines its ground truth, and the fixture has an audience outside this repository. **Recommended:
-(A).** Its cost is one Claude Code-specific constant, and it fails loudly. (B) publishes an error
-in the direction this project treats as urgent.
+~~**BLOQUEO:** the owner decides between (A) and (B).~~ **Decided (A) by the owner on 2026-12-23.**
+The choice defines the published fixture's ground truth, and the fixture has an audience outside
+this repository. (A) costs one Claude Code-specific constant, and it fails loudly. (B) would publish
+an error in the direction this project treats as urgent. Section 3 is the implementation, and
+"Under (B)" below no longer applies.
 
 **3. Implementation, under (A).**
 - `crates/aisme-agentsim/src/record.rs`:
@@ -2848,8 +2849,8 @@ the session.
 8. **Fifth round, after the fixture, amplified 2026-12-23:**
    - **Points 35, 36, 37, 41 and 42 in one `challenge-implementar` run.** They are independent,
      except that 37 and 41 both edit `start` (41's check first) and share `selftest.sh`.
-   - **Point 40 waits for the owner's choice.** Under (A) it goes in the same run if decided
-     first, after 42, because its re-derivation needs `--version`.
+   - **Point 40 is decided (A)** and goes in the same run, after 42, because its re-derivation
+     needs `--version`.
    - **Point 43 is PENDIENTE** and needs a `challenge-ampliar` pass, with its guest measurement,
      before it is implemented. It does not block the others.
    - Measurements, predicted above, after the commit:

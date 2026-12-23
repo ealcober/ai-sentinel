@@ -1,9 +1,9 @@
-# Plan — what six open sensors teach AISME about blind spots, identity, loss, trust and honest coverage
+# Plan — what fourteen open projects teach AISME about blind spots, identity, loss, trust and honest coverage
 
 **Written 2026-12-23.** A study plan: each point records what a reference project does, cited to the
 line, what AISME does today, cited to the line, and what to adapt. Every point is `PENDIENTE`. It
 goes through `challenge-ampliar` before any implementation, and every kernel claim it rests on is in
-the measurement batch or the register at the end, not in the prose.
+the measurement batch or the register, both at the end of `docs/24`, not in the prose.
 
 **Sources.** Each was cloned read-only, at depth 1, into a scratch directory, and nothing from them was
 built or run. Citations read `repo@commit:path:line`.
@@ -16,6 +16,18 @@ built or run. Citations read `repo@commit:path:line`.
 | `0xflux/Sanctum` | `7fcde5f` | no licence file, so all rights reserved | **ideas only**; the author has stopped work on it (`Sanctum@7fcde5f:readme.md:5`) |
 | `cilium/tetragon` | `c59c467` | Apache-2.0; its BPF code is `GPL-2.0-only OR BSD-2-Clause` | code, with a `NOTICE` entry |
 | `Cisco-Talos/clamav` | `206f853` | GPL-2.0 | **ideas only** for the Apache-2.0 engine |
+| `openai/codex` | `254fb63` | Apache-2.0 | code, with a `NOTICE` entry |
+| `anthropic-experimental/sandbox-runtime` | `47408b1` | Apache-2.0 | code, with a `NOTICE` entry |
+| `aquasecurity/tracee` | `2f9dc40` | Apache-2.0 | code, with a `NOTICE` entry; its last commit is 2026-09-29 |
+| `falcosecurity/libs` | `de23d67` | Apache-2.0; its drivers are `GPL-2.0` or `MIT` | code, with a `NOTICE` entry |
+| `elastic/ebpf` | `debc7df` | GPL-2.0 or BSD-2-Clause under `GPL/`; Elastic License 2.0 under `non-GPL/` (`LICENSE.txt`) | the `GPL/` programs; ideas only from `non-GPL/` |
+| `elastic/quark` | `24152a2` | Apache-2.0 | code, with a `NOTICE` entry. It holds the event sourcing that `elastic/ebpf` no longer does (`ebpf@debc7df:README.md`) |
+| `aya-rs/aya` | `0ae7218` | MIT or Apache-2.0 | code, with a `NOTICE` entry; AISME's eBPF library |
+| `SigmaHQ/sigma` | `7e5653f` | rules: Detection Rule License 1.1, attribution required; the specification is public domain (`sigma@7e5653f:LICENSE`) | rules, with attribution |
+
+**Two files.** The points are numbered once across this file and `docs/24`. Points 1–22 are here, and
+points 23–44, the order of work, the measurements, the fallen claims and the register are in
+`docs/24`. A point number names one point in either file.
 
 **Relation to other plans.** Nothing here enters F2: its out-of-scope list is binding. The points
 map to F3, F5, F7 and F8 tasks. Points 28–30 reformulate `docs/22` points 40, 43 and 36, and they
@@ -43,11 +55,13 @@ their patterns give *unbreakable traceability* and *inviolable detections*.
 
 | # | Question | Points |
 |---|---|---|
-| Q1 | **Blind spots:** which actions of a session can happen without producing an event? | 1–4 |
-| Q2 | **Identity and order:** can an event be joined to the wrong process or the wrong moment? | 5–7 |
+| Q1 | **Blind spots:** which actions of a session can happen without producing an event? | 1–4, 36, 37 |
+| Q2 | **Identity and order:** can an event be joined to the wrong process or the wrong moment? | 5–7, 38–40 |
 | Q3 | **Loss:** when events are lost, is the gap recorded where it happened, and can a flood of one kind hide another? | 8–11 |
-| Q4 | **Enforcement and trust:** can a decision be missed silently, and can anything AISME loads (offsets, policy, rules, compiled artifacts) be swapped to blind or steer it? | 12–22 |
-| Q5 | **Honesty of every surface:** do the CLI, the GUI and the fixture's manifest show what AISME cannot see? | 23–27 |
+| Q4 | **Enforcement and trust:** can a decision be missed or bypassed silently, and can anything AISME loads (offsets, policy, rules, compiled artifacts) be swapped to blind or steer it? | 12–22, 31–35, 41, 42 |
+| Q5 | **Honesty of every surface:** do the CLI, the GUI and the fixture's manifest show what AISME cannot see? | 23–27, 43, 44 |
+
+Points 28–30 reformulate three points of `docs/22` and belong to that plan's runs.
 
 **What AISME already has, so that no point re-adopts it.** The pasted study's five patterns, against
 the plan:
@@ -71,6 +85,7 @@ the plan:
 | `fanotify` permission events for open/exec | rejected for enforcement | they block the opener on a user-space reply and mark whole mounts, so non-session processes pay (`I-14`). ClamAV refuses to start without excluding its own UID, because the self-loop is real (`clamav@206f853:clamonacc/clamonacc.c:420`), and it allows by default on error (`clamav@206f853:clamonacc/scan/thread.c:163`) |
 | macOS Endpoint Security `AUTH` events | deferred | macOS is `[POST]` (plan §4.12 platform table) and reviving it needs an ADR (risk `R-13`) |
 | Throttling or suspending the emitting thread instead of dropping events | rejected as stated | point 11 |
+| A TLS-terminating proxy that substitutes credentials the agent never sees (sandbox-runtime's `credential-*` and `mitm-*` modules, `sandbox-runtime@47408b1:src/sandbox/`) | outside the product | AISME observes and bounds; it does not sit in the agent's traffic or terminate its TLS (`I-01`, `H-06`) |
 
 ---
 
@@ -91,7 +106,10 @@ the plan:
   and at L2 nothing would deny it from the trace. **Bias:** optimistic, since coverage appears complete.
   **Falsified by:** M1 showing the `openat` tracepoint fires for `IORING_OP_OPENAT`.
 - **To amplify:** whether an `io_uring` ring opened by a session is itself a signal, `F3.OB.10`
-  style (`F3.OB.10` row (`:1742`)).
+  style (`F3.OB.10` row (`:1742`)). falcosecurity records `io_uring_setup`, `io_uring_enter` and
+  `io_uring_register` as events of their own
+  (`libs@de23d67:driver/modern_bpf/programs/tail_called/events/syscall_dispatched_events/io_uring_setup.bpf.c`).
+  The enforcement side, which `io_uring` also bypasses, is point 31.
 
 ## Point 2 — Observe at the LSM functions, which every path to an open passes, at L2 as at L3
 
@@ -186,7 +204,10 @@ the plan:
 - **Proposal:** at session registration, seed `AISME_PARENTS` for the session cgroup's existing
   members. Use a task iterator where the kernel has one, and otherwise a `/proc` scan that re-checks
   each process's start time after reading it (point 5).
-- **To amplify:** the kernel floor for the open-coded task iterator, which is register item 4.
+- **Also:** falcosecurity scans open files at start with a task-file iterator
+  (`libs@de23d67:driver/modern_bpf/programs/attached/iterators/task_file.bpf.c`). quark seeds its
+  process table from `/proc` (`quark@24152a2:README.md`, *PROCESS CACHE*).
+- **To amplify:** the kernel floor for the open-coded task iterator, which is `docs/24`'s register item 4.
 
 ## Point 7 — Events reach the hot loop out of time order, and a hold window puts them back
 
@@ -204,6 +225,10 @@ the plan:
 - **Compliance:** `I-22`: a fixed-capacity structure, allocated at start. T1 latency gains the hold,
   so the hold is applied to correlation only and never to an enforcement decision, which is taken in
   the kernel.
+- **Also:** quark holds events for an age that shrinks as its queue fills: 1000 ms at 10 % full or
+  less, linear down to 100 ms, and 0 ms at 90 % or more (`quark@24152a2:README.md`, *BUFFERING*).
+  Under pressure, ordering degrades and nothing is dropped. The hold here adopts that shape, with
+  its ceiling taken from the measured 3.25 ms rather than 1000 ms.
 - **Falsified by:** a guest burst whose `late` count is above 0 with a 10 ms hold.
 
 ---
@@ -223,6 +248,8 @@ the plan:
   task-creation records that attribution needs. **Bias:** optimistic for attribution, because the
   lost parents read as unexplained rather than as a gap. **Falsified by:** point 30's canary, under a
   file flood, dropping 0 process-family events with one ring.
+- **Also:** falcosecurity counts buffer drops per family: clone, fork and exit; execve; connect;
+  open; close; process exit (`libs@de23d67:userspace/libscap/scap.h:129-139`).
 
 ## Point 9 — Loss and throttling are written into the record where they happen
 
@@ -238,6 +265,10 @@ the plan:
   moment of loss.
 - **Proposal:** a `Gap` event in the WAL, at the drain tick where a counter moves, carrying the family
   and the count, and Merkle-chained like any other (`F5.FO.01`). The timeline renders it (point 26).
+- **Also:** falcosecurity separates drops by **cause**: full buffer, full scratch map, invalid user
+  memory (a page fault), and a bug in the instrumentation (`libs@de23d67:userspace/libscap/scap.h:129-143`).
+  A `Gap` record carries the cause as well as the family, because "the ring was full" and "the path
+  page was not resident" (`docs/22` point 21) call for different remedies.
 - **Falsified by:** a WAL with a non-zero drop counter and no `Gap` record between the same ticks.
 
 ## Point 10 — First-of-kind in the kernel, with a count, cuts ring pressure without losing the fact
@@ -348,7 +379,7 @@ the plan:
 - **Falsified by:** the runtime reader producing offsets different from the verified 24/32/40/16/8/32
   on the 5.4 and 6.8 guests (batch M4).
 
-## Point 16 — The aya version behind `F2.WS.04`'s BTF-map blocker is three minor releases old
+## Point 16 — `F2.WS.04`'s BTF-map blocker is a forward-declared key type, not the aya version
 
 **Estado:** PENDIENTE
 
@@ -359,10 +390,30 @@ the plan:
   (`crates/aisme-linux/Cargo.toml:24`) and `aya-ebpf = "=0.2.1"` (`crates/aisme-ebpf/Cargo.toml:19`).
   Neither reference project uses BTF maps or map-of-maps: both declare legacy `#[map]` only
   (`kunai@b634027:kunai-ebpf/src/probes/fs.rs:42`; `rustinel@4071bc0:ebpf/src/process.rs:96`).
-- **Proposal:** batch M3: load the standalone `.maps` object that fails today under `aya 0.16`.
-  The answer either unblocks `F2.WS.04`'s publication or confirms the second-object route (STATE
-  *What unblocks it*).
-- **Falsified by:** M3 failing identically, in which case nothing changes.
+- **Measured 2026-12-23 (M3), on the host, parsing only.** `tools/sensor-study-batch/m3_parse/` parses
+  `crates/aisme-ebpf-policy`'s object with both versions. `Object::parse` makes no `bpf(2)` call, so
+  nothing touches the kernel (`I-12`):
+  ```
+  aya-obj 0.3.0: ERROR BTF error <- unexpected BTF type id `45`
+  aya-obj 0.6.0: ERROR BTF error <- unexpected BTF type id `45`
+  ```
+  - **The cause is the object.** `bpftool btf dump file` on it: type 45 is
+    `FWD 'Key_3C__5B_u8_3B__20_200_5D__3E_' fwd_kind=struct`, a forward declaration of the LPM key
+    `Key<[u8; 200]>`. The inner `LpmTrie`'s `key` member points at it (type 16, `PTR` to 45). A forward
+    declaration has no size, and both versions' `type_size` refuse a type with neither a size nor a
+    referenced type (`aya-obj@0.3.0`'s `src/btf/btf.rs:479`; HEAD `aya@0ae7218:aya-obj/src/btf/btf.rs:445`,
+    which adds only overflow checks).
+  - **The failure reproduces without a kernel.** Every attempt on `F2.WS.04`'s publication can be
+    checked on the host first, in seconds.
+  - **An upgrade has a price of its own.** `aya 0.15` and later, and `aya-obj 0.5` and later, declare
+    `rust-version` 1.98 (`cargo info`), and the repository pins 1.97.1 (`rust-toolchain.toml`).
+- **Proposal:** the remedy is the object's BTF, in `F2.WS.04`'s own scope. The key type must reach the
+  BTF as a full definition and not as a forward declaration. The candidates, for `challenge-ampliar`
+  to measure with `m3_parse` before a guest, are a concrete `#[repr(C)]` key struct that the program
+  names, or a newer `bpf-linker`. The second-object route (STATE *What unblocks it*) stands until one
+  parses.
+- **Falsified by:** a policy object whose key is a full `STRUCT` in its BTF and that still fails to
+  parse.
 
 ## Point 17 — A kernel matrix that boots a kernel and an initramfs, not a VM image
 
@@ -376,6 +427,21 @@ the plan:
 - **Proposal:** `test-kernels` loads every program in an initramfs per matrix kernel. Full VMs stay
   for behaviour (scenarios, enforcement). It is local (`I-27`) and in a guest (`I-12`). The kernel
   images are downloaded once and verified by checksum.
+- **Also, three more projects, the same pattern:**
+  - **aya**, in Rust and under MIT or Apache-2.0: a `test-distro` crate whose `init.rs` *"creates the
+    minimal mounts required to run BPF programs, runs all binaries in /bin, prints a final message
+    ("init: success|failure"), and powers off the machine"* (`aya@0ae7218:test-distro/src/init.rs:1-4`).
+    Its xtask downloads Ubuntu mainline kernel packages (`aya@0ae7218:xtask/src/ubuntu_mainline.rs`)
+    and writes the cpio initramfs itself (`aya@0ae7218:xtask/src/run.rs:209-350`). It is the closest
+    fit for `cargo xtask test-kernels`;
+  - **quark** boots each kernel with an initramfs under QEMU (`quark@24152a2:krun.sh`), and tests in
+    the negative: on a kernel too old for a backend, the expected result is that the backend refuses
+    to open (`quark@24152a2:ktest-all.sh`);
+  - **falcosecurity** runs its verifier validation on seven kernels, 5.10 to 7.0, with `virtme-ng`
+    (`libs@de23d67:driver/modern_bpf/bpfvalidator_config_amd64.yaml`).
+- **Also, program logic without a live attach:** Elastic tests its BPF programs through
+  `BPF_PROG_RUN` (`ebpf@debc7df:docs/hostisolation.md`, *Tests*), and aya implements it. Inside the
+  initramfs, each enforcement program can be run against fixed inputs and its verdict asserted.
 - **Falsified by:** boot-and-load per kernel taking as long as a VM boot (batch M5).
 
 ## Point 18 — Self-protection must fail open on its own error
@@ -469,198 +535,7 @@ the plan:
   seccomp, with its rules compiled from source at start (point 20).
 - **Falsified by:** an Annex G detector that cannot be written without content matching.
 
-## Point 23 — One machine-readable table says what each tier can see, and every surface reads it
-
-**Estado:** PENDIENTE
-
-- **Source:** rustinel's `field_availability.rs` is *"the source of truth for field-level
-  compatibility"*. Its `doctor`, its generated documentation and its compatibility baseline all
-  consume it (`rustinel@4071bc0:src/field_availability.rs:3-6`). Its `doctor` reports events
-  dropped under load (`rustinel@4071bc0:src/doctor/telemetry.rs`).
-- **AISME today:** the capability matrix is prose in Annex D, and the banner (`F8.UI.07` row
-  (`:2010`)) and `aisme status` (`F8.CLI.01` row (`:2011`)) are separate tasks. `I-16` and `I-19`
-  require honest coverage.
-- **Proposal:** one table in `aisme-core` (no I/O, so L1 is fine) mapping each tier and capability to
-  the detectors and event kinds it can produce. The banner, `aisme status`, a `doctor` view, the
-  manifest of a recording and Annex D are generated from it, and `verify-docs` checks Annex D
-  against it.
-- **Falsified by:** a capability whose absence changes what a detector can see without the table
-  changing.
-
-## Point 24 — A runtime report of what was not seen and what was not enforced
-
-**Estado:** PENDIENTE
-
-- **Source:** rustinel's `doctor`, above, and kunai's loss line, which names the most frequent event
-  types as filtering hints (`kunai@b634027:kunai/src/bin/main.rs:2981`).
-- **Proposal:** `aisme status --gaps` prints, per session, per-family drops (point 8), enforcement
-  gaps (point 13), unclosed tool calls (point 29) and `late` events (point 7), each with what it means
-  for the session's evidence. It is the CLI half of point 26.
-
-## Point 25 — The desktop shell's own attack surface: Tauri hardening
-
-**Estado:** PENDIENTE
-
-- **Source, a counterexample:** Sanctum's Tauri shell:
-  - runs with no content security policy and the global Tauri API exposed to every page
-    (`Sanctum@7fcde5f:gui/src-tauri/tauri.conf.json:6-8`);
-  - offers kernel-driver installation as a UI command
-    (`Sanctum@7fcde5f:gui/src-tauri/src/driver_controller.rs:13`).
-- **AISME today:** `F8.UI.01` row (`:2004`) is a Tauri v2 shell; the server enforces authorization
-  classes on every method (`F8.API.03` row (`:2003`)). `ui/src` holds only `.gitkeep`. The plan
-  states no CSP, no capability set and no rule on what the shell may call.
-- **Proposal:** `F8.UI.01` gains four requirements:
-  - a strict CSP, with no remote origins and no inline script;
-  - `withGlobalTauri` off;
-  - a capability file that grants only the commands the views use;
-  - no privileged operation reachable from the shell other than through `F8.API.01`, where the
-    server decides.
-
-  `test-ui-e2e` (GATE F8a) gains a check that the shipped `tauri.conf.json` has a non-null CSP.
-- **Falsified by:** a shipped shell configuration that a test cannot tell apart from Sanctum's.
-
-## Point 26 — The timeline shows gaps as gaps
-
-**Estado:** PENDIENTE
-
-- **Proposal:** `F8.UI.02` row (`:2005`) renders `Gap` records (point 9), throttled stretches,
-  enforcement gaps and unclosed calls as visible bands on the session timeline, never as empty time.
-  This is `I-17` in the UI. A session with a gap shows it in its header, and `aisme verify` reports
-  it.
-- **Falsified by:** a recorded session with a non-zero drop count whose timeline shows no band.
-
-## Point 27 — Replay a recorded session through a candidate policy, without privileges
-
-**Estado:** PENDIENTE
-
-- **Source:** rustinel records telemetry once and replays it unprivileged through a candidate
-  configuration, on any platform (`rustinel@4071bc0:README.md`, *Capture once, replay as your rules
-  improve*).
-- **AISME today:** the reference trace and `aisme-agentsim` replay a session for the correlation
-  gate. Learning mode produces rule proposals (`F7.CB.04` row (`:1959`)).
-- **Proposal:** `aisme policy replay <wal> --policy <candidate>` reports, without privileges, which
-  verdicts and findings would change. It is how a rule is tested against the benign corpus before
-  it is promoted.
-
 ---
 
-## Point 28 — `docs/22` point 40, reformulated: the marker now, exec identity for the next recording
-
-**Estado:** PENDIENTE
-
-- **What does not change:** the decision between (A) and (B) for the sealed WAL stays the owner's,
-  and the study supports (A). The WAL holds no exec events (`execs = 0`), so the snapshot marker is
-  the only evidence available offline.
-- **What the study adds for any later recording:** with exec observation (`F3.OB.01` row (`:1733`))
-  and process identity (point 5), the tool's shell is identified by its own exec, not by a file it
-  sources. A hash of the command the hook receives, matched against a hash of the shell's argument
-  vector computed in `agentd` (only the hash is stored, `I-08`), pairs parallel calls exactly. That
-  resolves the 7 828 ambiguous opens `docs/22` point 40 measured, which nothing in today's wire can
-  pair.
-- **Compliance:** a new host recording needs a new ADR (`I-12`). Argument capture is redacted after
-  provenance matching (`F3.OB.01`).
-- **Falsified by:** Claude Code's shell receiving the command by a route other than its argument
-  vector, which is register item 6.
-
-## Point 29 — `docs/22` point 43, reformulated: a process's exit is independent evidence of a call's end
-
-**Estado:** PENDIENTE
-
-- **What the study adds:** kunai and tetragon both observe exits (`kunai@b634027:kunai-ebpf/src/probes/exit.rs`;
-  `tetragon@c59c467:bpf/process/bpf_exit.c`). A tool shell that exits ends its call's window even if
-  the end hook was lost, and a call with neither an end nor an exit is `unclosed`, counted.
-- **For the sealed WAL:** it holds no exit events, so `docs/22` point 43's `unclosed: N` line is the
-  whole remedy there.
-- **Proposal:** `docs/22` point 43's amplification takes this as its second signal for recordings
-  made with `F3.OB.02` row (`:1734`).
-
-## Point 30 — `docs/22` point 36, reformulated: the canary measures isolation, not only loss
-
-**Estado:** PENDIENTE
-
-- **What the study adds:** with point 8's two rings, the canary floods the file family through a
-  small file ring and passes only when the process family drops 0 and the file family's drops are
-  recorded as `Gap` records (point 9).
-- **Until point 8 lands:** `docs/22` point 36's canary stands as amplified, with one ring.
-
----
-
-## Order and measurements
-
-**Predicted before anything is run** (rule 5). All in guests (`I-12`), in one batch, before any
-point is implemented:
-
-| # | Measurement | Prediction | What each outcome means |
-|---|---|---|---|
-| M1 | In an `aisme run` session on ubuntu-24.04, one `IORING_OP_OPENAT` through liburing, the sensor's event count before and after | the `openat` tracepoint records **0** events for it | 0 → point 1 is a real gap, and point 2 is the remedy; 1 → point 1 closes |
-| M2 | An `fmod_ret/security_file_open` program that returns `-EACCES` for one path, loaded on a guest whose `/sys/kernel/security/lsm` lacks `bpf` | **unknown**: the outcome is the point | loads and denies → point 12 goes to an ADR; refused → point 12 closes and `H-16` stands |
-| M3 | The standalone `.maps` object that fails at `aya-obj 0.3.0`, loaded with `aya 0.16` | unknown | loads → `F2.WS.04`'s publication is unblocked by an upgrade; fails → the second-object route stands |
-| M4 | The runtime tracefs reader (point 15) on the 5.4 and 6.8 guests | the same offsets as the verified constants | equal → the reader replaces the constants; different → the reader is wrong, or a constant is |
-| M5 | Boot-and-load of the eBPF object per kernel in an initramfs (point 17) | under 30 s per kernel | under → `test-kernels` uses it; over → full VMs stay |
-
-**Then, by area, each through `challenge-ampliar` in this order:**
-1. Q1 and Q3, points 1, 2, 8, 9, 10: blind spots and loss come first, because they decide what the
-   evidence can claim.
-2. Q2, points 5, 6, 7: identity, with its ADR.
-3. Q4, points 12–22: enforcement, trust and content. Point 12 waits for M2.
-4. Q5, points 23–27: surfaces, beginning with point 23, because 24–26 read it.
-5. Points 28–30 go with `docs/22`'s own runs, not with this plan's.
-6. Points 3, 4 and 11 are small, and they go with the area they touch.
-
----
-
-## Proposed additions to the study, not yet read
-
-Each repository exists (checked with `git ls-remote` on 2026-12-23). None was cloned or read; each
-would enter this plan only by the owner's choice.
-
-| Repository | Why it may matter |
-|---|---|
-| `openai/codex` | confines an agent's commands with Landlock and seccomp in Rust: the closest prior work to `aisme run`'s supervision |
-| `anthropic-experimental/sandbox-runtime` | the sandbox an agent harness uses for its own commands, which is the boundary AISME observes from outside |
-| `aquasecurity/tracee` | an eBPF runtime sensor with a signature engine and a process tree |
-| `falcosecurity/libs` | a modern eBPF probe, syscall coverage and drop handling at scale |
-| `elastic/ebpf` | the eBPF probes of a commercial endpoint product, published openly |
-| `aya-rs/aya` | the library itself: its release notes settle point 16 before M3 is run |
-| `SigmaHQ/sigma` | a shared detection format, if AISME's detectors are ever exported |
-
-## Fallen claims, with their lesson
-
-- *"Kunai: a static binary with no C dependency for eBPF."* **False.** It compiles a C shim with clang
-  for CO-RE relocations (`kunai@b634027:kunai-common/src/co_re/c/shim.c`, `kunai-common/build.rs`).
-  Lesson: "pure Rust" in a description is a claim about the code, and the code decides it.
-- *"Throttle the emitting thread rather than dropping, as tetragon does."* **False for tetragon**,
-  which drops and marks the gap (`tetragon@c59c467:bpf/process/bpf_rate.h:65`). The idea is rejected
-  on its merits in point 11. Lesson: a pattern attributed to a project is checked in that project.
-- *"yara-x compiles rule logic to WebAssembly that runs isolated."* **True for rules compiled from
-  source; false for serialized rules**, which carry precompiled native code loaded through an `unsafe`
-  call (point 20). Lesson: a sandbox's boundary is where its inputs come from.
-- *"yara-x's parsers are safe Rust."* **True for its format modules, not for the whole engine**,
-  which has 259 `unsafe` occurrences (point 22).
-- *"Inviolable detections, unbreakable traceability."* **Not a property any local system has**
-  (`H-17`). The reachable property is tamper-evidence with external anchoring, plus gaps that are
-  recorded and shown (section 0).
-- *"Sanctum protects its agent as PPL and consumes ETW-TI."* **True as code, deprecated by its
-  author**: both crates sit under *Deprecated modules* (`Sanctum@7fcde5f:readme.md:61`). Its
-  `PsSetCreateProcessNotifyRoutineEx` registration is real (`Sanctum@7fcde5f:driver/src/lib.rs:172`).
-
-**Verified as stated:** kunai orders events chronologically before delivery (point 7); rustinel ties
-process identity to the start time in clock ticks (`rustinel@4071bc0:src/utils/process.rs:92`) and
-verifies updates with minisign (point 20); tetragon enforces inline by return override and signal
-(points 12, 13); ClamAV's newer parsers are Rust behind a C FFI (`clamav@206f853:libclamav_rust/src/ffi_util.rs`).
-
-## Register of claims not verified
-
-1. That an `io_uring` `IORING_OP_OPENAT` does not fire the `sys_enter_openat` tracepoint (point 1).
-   It is the reason kunai probes `io_issue_sqe`, and it is M1.
-2. That `fmod_ret` on a `security_` function loads without `bpf` in the active LSM list (point 12).
-   Not stated in tetragon's documentation either way; M2.
-3. That `aya 0.16` / `aya-obj 0.6` resolve the BTF type that `aya-obj 0.3.0` rejects (point 16); M3.
-4. The kernel floor of the open-coded task iterator tetragon's start-up scan uses (point 6). Not read
-   from kernel sources in this study.
-5. That `fentry`/`kprobe` on `security_file_open` fits the T0-L2 budget (point 2). Not measured.
-6. That Claude Code's `Bash` tool passes the command in its shell's argument vector (point 28). Not
-   read from Claude Code's source.
-7. That kprobing `security_` functions is stable enough across the matrix to replace tracepoints
-   (point 2). kunai pins each probed prototype per version for this reason; not checked for AISME's
-   matrix.
+**Continued in `docs/24`:** points 23–44, the order of work, the measurement batch, the fallen
+claims and the register of claims not verified.

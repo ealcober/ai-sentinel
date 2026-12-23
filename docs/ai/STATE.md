@@ -13,7 +13,7 @@
 
 | Item | Where |
 |---|---|
-| **`F0.ASSET.02` — the reference trace is recorded and sealed** (2026-12-22, attempt 5 under ADR-14, pinned at `197e589`). `rec.sh stop`: `65589 event(s) drained`, `sensor: 0 event(s) dropped in the kernel`, `0 without one`, `session: 252s`. `seal`, verbatim: `PASS seal-trace: 65554 entries (38 tool calls) · attributed 14774 · ambiguous 7963 · unattributed 42779 · sha256 52bba844c6efcaf9c5a3eb8e48872ffb85d840eb3433952d20b7243584e9087d`. The trace carries hashes, tokens and tool names only (`grep -c /` → 0). ADR-14 is spent, ADR-10 and ADR-11 expired, and `I-12` names all three. **Open on it:** `docs/22` point 40, an optimistic bias in the in-flight rule: **1 391 of the 14 774 attributed (9.4 %)** come from agent children that never sourced Claude Code's tool shell snapshot (measured from the WAL, 2026-12-23). The remedy is the owner's choice, recommended (A), and it is owed before the correlation gate scores against the fixture | `tests/fixtures/reference-trace/`, `docs/22` points 11, 38–40 |
+| **`F0.ASSET.02` — the reference trace is recorded and sealed** (2026-12-22, attempt 5 under ADR-14, pinned at `197e589`). `rec.sh stop`: `65589 event(s) drained`, `sensor: 0 event(s) dropped in the kernel`, `0 without one`, `session: 252s`. `seal`, verbatim: `PASS seal-trace: 65554 entries (38 tool calls) · attributed 14774 · ambiguous 7963 · unattributed 42779 · sha256 52bba844c6efcaf9c5a3eb8e48872ffb85d840eb3433952d20b7243584e9087d`. The trace carries hashes, tokens and tool names only (`grep -c /` → 0). ADR-14 is spent, ADR-10 and ADR-11 expired, and `I-12` names all three. **Open on it:** `docs/22` point 40, an optimistic bias in the in-flight rule: **1 391 of the 14 774 attributed (9.4 %)** come from agent children that never sourced Claude Code's tool shell snapshot (measured from the WAL, 2026-12-23). The owner chose remedy (A) on 2026-12-23: only children whose subtree sourced the snapshot are attributed, and the rest count as unconfirmed. It is owed, with the offline re-derivation at version 1.1.0, before the correlation gate scores against the fixture | `tests/fixtures/reference-trace/`, `docs/22` points 11, 38–40 |
 | **ADR-14's conditions 1 and 2 hold** (2026-12-22). Point 4's run 7 on ubuntu-24.04 (`aisme-agentd` `ba35ba96bcd7`), with Claude Code's hook topology: `attributed: 4010 of the tool's 4010 open(s)` · `shapes: background 62 · agent 11 · dropped 0` · `0 without one` · `attribution: PASS`; `ws11: PASS`. debian-11 (5.10): `task_newtask` offsets `MATCHES`, `load-sensor: ACCEPTED` with the 4 MiB ring. Offline, attempt 4's WAL attributes 10 858. The burst was 4 010 opens, not the ~20 000 predicted (`docs/22` point 36) | `docs/22` points 28–30, 33, 36; ADR-14 |
 | **`docs/22` is audited except its last step** (2026-12-22, ubuntu-24.04, `aisme-agentd` `3c562da4aa2d`). Point 4's run 6, verbatim: `sensor: 0 event(s) dropped in the kernel (ring or map full)` · `seq` 1–98 without a gap (run 5 lacked 17 and 52) · `run: longest tick 586 µs` · `paths: 0 empty` · `attributed: 34 of the tool's 34 open(s)` · `harness: 2` · `0 without one` · `attribution: PASS`. Every point is `AUDITADO` except 11, the final recording | `docs/22` points 25, 27 |
 | **`docs/22` points 20, 21 and 23 hold in a guest** (2026-12-22, ubuntu-24.04, kernel 6.8, `aisme-agentd` `8d8b074d0b3d`). Point 4's run 5, verbatim: `run: longest tick 382 µs` (295 616 µs before the WAL left the loop) · `paths: 0 empty` (the previously empty opens now read `/usr/lib/locale/locale-archive`) · `tool calls: 1 · attributed: 34 of the tool's 34 open(s)` · `harness: 2` · `sensor: 97 event(s) carried their parent from the kernel, 1 given theirs from /proc, 0 without one` · `attribution: PASS`. `ws11: PASS`. Point 25's drop line was not printed: the scenario's grep filters it out (a finding). Canary after `38edd09`: point 26's test fails with the in-place write | `docs/22` points 4, 20–27 |
@@ -371,14 +371,13 @@ or a new session in this distribution opened from Windows. A third option, the o
 
 ## Open, not blocking
 
-**`docs/23` studies six open sensors against this plan (2026-12-23).** Thirty points, all
-`PENDIENTE`, none in F2's scope: blind spots (`io_uring`, module loads, LSM-function observation at
-L2), process identity by the leader's start time, per-family rings and gaps written into the WAL,
-runtime offsets from tracefs and BTF, input trust and signed artifacts, a single capability table
-behind every surface, and Tauri hardening for `F8.UI.01`. Five guest measurements come first, each
-predicted in advance (M1–M5). Two can change the architecture, each through an ADR: whether
-`fmod_ret` denies at L2 without a reboot (point 12), and whether an aya upgrade unblocks
-`F2.WS.04` (point 16).
+**`docs/23` and `docs/24` study fourteen open projects against this plan (2026-12-23).** 44 points,
+all `PENDIENTE`, none in F2's scope, 22 per file. Two are holes in what ships today: the escalate
+trap of `aisme run --trap-openat` does not see `io_uring` (point 31), and it allows every syscall of
+a non-native ABI (point 32). Measured on the host (M3): `F2.WS.04`'s `unexpected BTF type id 45` is
+a forward-declared LPM key type in the policy object, and aya-obj 0.6 fails on it as 0.3.0 does, so
+an aya upgrade does not unblock it (point 16). The guest batch (M1, M2, M6) is scripted in
+`tools/sensor-study-batch/`, each with its prediction, and is the owner's to run.
 
 **What an agent can write under each supervision mode, measured** for the README's *Monitor an
 agent*: `--trap-openat` refused a write inside the scope and a write to `/dev/null`; scope-only

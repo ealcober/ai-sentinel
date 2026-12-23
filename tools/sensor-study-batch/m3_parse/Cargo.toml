@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# docs/23 measurement M3: parse one BPF object with the aya-obj AISME pins and
+# with the newest one, in user space only. Not a workspace member, so its own
+# `[workspace]`, and built with `cargo +stable` because aya-obj 0.6 declares
+# rust-version 1.98 while the repository pins 1.97.1 (rust-toolchain.toml).
+[package]
+name = "m3-parse"
+version = "0.0.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+# The version crates/aisme-linux pins today (Cargo.lock: aya-obj 0.3.0)...
+old = { package = "aya-obj", version = "=0.3.0" }
+# ...and the newest published one, which aya 0.16 uses.
+new = { package = "aya-obj", version = "=0.6.0" }

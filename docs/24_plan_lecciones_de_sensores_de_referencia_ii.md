@@ -2,9 +2,9 @@
 
 **Written 2026-12-23.** The second of two files of one study. `docs/23` holds its frame: the sources
 with their commits and licences, the question reformulated as five measurable ones, what AISME
-already has, what is rejected and why, and points 1–22. This file holds points 23–45, the order of
-work, the measurement batch, the fallen claims and the register. Point 45 emerged from the
-measurements and follows 44 here. A point number names one point in either file.
+already has, what is rejected and why, and points 1–22. This file holds points 23–49, the order of
+work, the measurement batch, the fallen claims and the register. Points 45–49 emerged from the
+measurements and follow 44 here. A point number names one point in either file.
 
 Every point is `PENDIENTE`. Each goes through `challenge-ampliar` before any implementation, and
 every kernel claim it rests on is in the measurement batch or the register, not in the prose.
@@ -136,7 +136,7 @@ remedy (A) for point 40 on 2026-12-23.
 
 ## Point 31 — The escalate trap does not see `io_uring`, so an escalate-class open can skip the question
 
-**Estado:** PENDIENTE
+**Estado:** AMPLIADO
 
 - **Source:** codex's sandbox denies `io_uring_setup`, `io_uring_enter` and `io_uring_register` with
   `EPERM` in every filter mode (`codex@254fb63:codex-rs/linux-sandbox/src/seccomp.rs:155-157`), *"to
@@ -157,9 +157,58 @@ remedy (A) for point 40 on 2026-12-23.
   the session looks supervised. **Falsified by:** a guest run in which an `io_uring` open of an
   escalate-class path under `--trap-openat` is asked.
 
+**1. Challenge, measured 2026-12-23 on the host.** `aisme run` is Landlock and seccomp in user
+space, so it runs on the host as GATE F2's enforcement lines do. A static probe, run under
+`aisme run --scope <dir> --trap-openat --escalate <dir>/esc-`, opened `<dir>/esc-uring` through one
+`IORING_OP_OPENAT`: `probe: uring res=4 · ended: 0 delivered, 0 denied, 0 asked`. The escalate-class
+file was opened, and nobody was asked.
+- **Harm today:** yes, in the shipped trap mode. **Bias:** optimistic. **Falsified by:** the same
+  run printing `1 asked`.
+- **Why deny rather than trap:** the supervisor reproduces opens; it cannot reproduce a ring that
+  submits many operations later, from a kernel worker. A refusal in the filter costs nothing and
+  wakes no one.
+- **Why `EPERM`:** codex's sandbox and Docker's default profile both refuse `io_uring` with
+  `EPERM`, and runtimes that use it fall back on that errno. The kernel has the syscall, and the
+  policy refuses it, which `EPERM` says and `ENOSYS` would not.
+
+**2. Verification.** Safe: a kernel decision in the filter, inherited across `exec` like the rest of
+it, and only under `--trap-openat`. Scope-only sessions keep `io_uring`, and Landlock still denies
+what it denies there. `I-15`: a runtime without a fallback fails under trap mode. Trap mode is not
+for interactive agents (README), and register item 9 stays open until a runtime is seen failing.
+
+**3. Implementation.**
+- `crates/aisme-linux/src/seccomp.rs`: the six-instruction array in `install_openat_filter`
+  (`:252-303`) is replaced by `fn filter_program() -> Vec<libc::sock_filter>`, which builds the
+  program from two lists and computes every jump. The array's comment block, *"Three syscalls open a
+  path, and trapping one of them traps nothing"*, is kept and extended with the new lists' reasons:
+  - `TRAPPED`: `open`, `openat`, `openat2`, and point 47's two;
+  - `REFUSED_EPERM`: `io_uring_setup`, `io_uring_enter`, `io_uring_register`;
+  - program shape: load arch; not native → `RET_ERRNO|ENOSYS` (point 32); load nr; x32 bit set →
+    `RET_ERRNO|ENOSYS` (point 32); each `TRAPPED` → `RET_USER_NOTIF`; each `REFUSED_EPERM` →
+    `RET_ERRNO|EPERM`; otherwise `RET_ALLOW`.
+  - New constants: `SECCOMP_RET_ERRNO: u32 = 0x0005_0000`, `BPF_JSET_K: u16 = 0x45`.
+- `install_openat_filter` keeps its name and contract: one listener, installed in `aisme run`'s
+  pre-exec hook, irreversible and inherited.
+
+**4. Tests.**
+- New, pure: `the_filter_program_decides_by_arch_and_number`. A twenty-line interpreter of the four
+  classic-BPF opcodes the program uses runs it over synthetic `seccomp_data`. Native `openat`,
+  `open`, `openat2`, `creat`, `open_by_handle_at` → `USER_NOTIF`; native `io_uring_setup`,
+  `io_uring_enter`, `io_uring_register` → `ERRNO|EPERM`; native `read` → `ALLOW`; i386 arch with any
+  number → `ERRNO|ENOSYS`; native arch with the x32 bit and `openat` → `ERRNO|ENOSYS`.
+- New, in a supervised child like the existing ones: `io_uring_setup_is_refused_in_the_kernel_and_wakes_no_one`.
+  The child calls `io_uring_setup(4, &params)` and gets `-1` with `errno == EPERM`; the supervisor
+  counts 0 notifications.
+- **Acceptance:** `cargo test -p aisme-linux seccomp` passes with both tests, and
+  `cargo xtask test-skeleton` still passes. On the host, `tools/sensor-study-batch/trap_probe.c`'s
+  `uring` mode under trap mode prints `res=-1` and the session `0 asked` (M8).
+
+**5. Documentation.** Point 46 carries the README. The filter's doc comment names the three lists and
+why each errno is the one it is.
+
 ## Point 32 — Syscalls of another ABI pass the escalate trap untrapped
 
-**Estado:** PENDIENTE
+**Estado:** AMPLIADO
 
 - **Source:**
   - codex's filter adds every rule again with the x32 bit set, because *"x32 shares
@@ -193,6 +242,52 @@ remedy (A) for point 40 on 2026-12-23.
 - **Harm today:** yes. The escalate class is decoration for any session that can run 32-bit code,
   which an agent can write. **Bias:** optimistic. **Falsified by:** the guest run printing `TRAPPED`
   or `n/a` for both foreign ABIs.
+
+**1. Challenge.** Three ways to close it, compared:
+- **Refuse a foreign arch and the x32 bit in the filter, with `ENOSYS`.** Arch-agnostic, no
+  per-arch syscall tables, nothing new in the supervisor. A 32-bit or x32 program cannot run under
+  trap mode at all, and fails at its first syscall.
+- **Mirror the trapped list for each ABI** (codex's approach for x32, `seccomp.rs:116-129`). It keeps
+  32-bit programs running, at the price of a table per ABI (i386: `open` 5, `creat` 8, `openat` 295,
+  `open_by_handle_at` 342, `io_uring` 425–427, `openat2` 437; x32: the x86-64 numbers with bit
+  `0x40000000`, read from `asm/unistd_32.h` and `asm/unistd_x32.h`), and a supervisor that decodes
+  each ABI's arguments.
+- **Kill the process on a foreign arch.** Loud, but a stronger action than this project's
+  enforcement verbs, which deny and freeze.
+
+The first is taken. Trap mode is for scripted runs (README), a 32-bit userland in an agent session is
+rare, and a table per ABI is the kind of list that is wrong silently when a syscall is added. The
+x32 half matters even where the kernel lacks the ABI: a kernel built with it shares
+`AUDIT_ARCH_X86_64`, so the arch check alone never stops it.
+- **Harm today:** yes, measured (M6, host): the i386 open was read with 0 asked. **Bias:**
+  optimistic. **Falsified by:** M6 printing `TRAPPED` or a refusal for i386 with today's filter.
+
+**2. Verification.** Safe: the filter refuses before the syscall runs, and a refused syscall changes
+nothing. Clear: the refusal is the kernel's `ENOSYS`, which is what a program sees on a kernel
+without the ABI. `I-19`: the degradation is named in the README (point 46): *trap mode runs native
+64-bit programs only*.
+
+**3. Implementation.** In point 31's `filter_program()`:
+- after loading the arch: not `NATIVE_AUDIT_ARCH` → `SECCOMP_RET_ERRNO | ENOSYS`, replacing today's
+  `RET_ALLOW` for a foreign arch (`seccomp.rs:248-250`), and the comment that says *"if it is not
+  ours, allow"* is rewritten to say why it refuses;
+- after loading the number, on `x86_64` only: `BPF_JSET_K` with `0x4000_0000` → `SECCOMP_RET_ERRNO | ENOSYS`;
+- `tools/sensor-study-batch/m6_compat_syscalls.sh`'s verdict for a negative `res` reads `REFUSED (res
+  -38)`, whoever refused it, the kernel or the filter, and the prediction lines say the i386 arm is
+  expected `REFUSED` once the filter ships.
+
+**4. Tests.**
+- Point 31's `the_filter_program_decides_by_arch_and_number` covers both refusals.
+- New, supervised child, `x86_64` only: `a_syscall_of_a_foreign_abi_gets_enosys`. The child issues an
+  i386 `open` through `int 0x80` (inline `asm!`, path in a `MAP_32BIT` page) and an x32 `openat`
+  through `syscall(0x4000_0000 | 257, …)`; both return `-ENOSYS`, and the supervisor counts 0
+  notifications.
+- **Acceptance:** `cargo test -p aisme-linux seccomp` passes; M6 on the host and in a guest prints
+  native `TRAPPED`, i386 `REFUSED (res -38)`, x32 `REFUSED (res -38)`.
+
+**5. Documentation.** Point 46 carries the README. `docs/ai/memory/a-foreign-abi-skips-the-trap.md`
+describes the filter's rule in the present tense, keeps the measurement as its source, and keeps
+the lesson for any new filter.
 
 ## Point 33 — The agent-configuration class has a fourth route: read-only binds over a writable root
 
@@ -387,7 +482,7 @@ remedy (A) for point 40 on 2026-12-23.
 
 ## Point 45 — `--trap-openat` refuses directory opens, so Python, `ls` and `find` cannot run under it
 
-**Estado:** PENDIENTE
+**Estado:** AMPLIADO
 
 - **Emerged 2026-12-23 from M6's first guest run,** which printed denials and no result for every
   session, including the native control. Reproduced on the host, where `aisme run` needs no BPF:
@@ -414,6 +509,229 @@ remedy (A) for point 40 on 2026-12-23.
 - **Falsified by:** a directory open whose reproduced descriptor differs observably from the caller's
   own, which `challenge-ampliar` checks with `getdents64` on both.
 
+
+**1. Challenge.** A read-only directory open is reproducible exactly. The supervisor already locates
+the path with `O_PATH` (`seccomp.rs:862-867`) and reopens the located descriptor through
+`/proc/self/fd` (`open_located`, `:911-927`), and reopening an `O_PATH` directory descriptor
+read-only gives a descriptor that reads the same entries the caller's own would. Two details make
+it faithful: passing `O_DIRECTORY` to the reopen, so a located non-directory answers `ENOTDIR` as
+the kernel would, and passing that errno through instead of today's `EACCES`.
+- **Harm today:** yes, measured: `ls`, `find` and `python3` fail under trap mode (this point's
+  table), which the README recommends for scripted runs. **Bias:** optimistic, in the documentation.
+  **Falsified by:** a directory descriptor handed over that lists different entries than the
+  caller's own, which the test below compares.
+
+**2. Verification.** Safe: `I-28` holds, because the descriptor handed over is the one the supervisor
+located and decided on, and the caller never re-resolves the path. A policy rule matches the
+directory's canonical path like a file's. Clear: `O_DIRECTORY` joins point 49's allowlist, and a
+write-mode or temporary-file directory open stays refused by name.
+
+**3. Implementation**, after point 49, which turns `reproducible` into an allowlist:
+- `O_DIRECTORY` is in point 49's `REPRODUCED` set; `O_TMPFILE`, which carries the `O_DIRECTORY` bit,
+  is tested as a whole mask first and stays refused by name;
+- `open_located(located, flags)` passes `flags & O_DIRECTORY` to the reopen, and returns the
+  kernel's errno;
+- in `serve_notifications_with`, a reopen that fails with `ENOTDIR` answers `ENOTDIR` and records
+  *"not a directory"*; other reopen failures keep `EACCES` and *"the supervisor could not open it"*.
+
+**4. Tests.**
+- Changed: `a_flag_outside_the_subset_is_denied_by_name`: `O_RDONLY | O_DIRECTORY` is reproducible;
+  `O_WRONLY | O_DIRECTORY` is refused as `O_WRONLY`; `O_TMPFILE` as `O_TMPFILE`.
+- New, supervised child: `a_read_only_directory_open_is_reproduced`. The child opens `/etc` with
+  `O_RDONLY | O_DIRECTORY | O_CLOEXEC`, reads it with `getdents64`, and the entry names equal those
+  of the same directory read by the parent unsupervised.
+- New: `o_directory_on_a_file_answers_enotdir`: `/etc/hostname` with `O_DIRECTORY` returns `-1`,
+  `errno == ENOTDIR`.
+- **Acceptance:** `cargo test -p aisme-linux seccomp` passes; on the host, under
+  `aisme run --scope / --trap-openat`, `ls /etc` and `python3 -I -c pass` exit 0, where today they
+  exit 2 and 1 (M8).
+
+**5. Documentation.** Point 46 carries the README. `docs/ai/memory/trap-mode-refuses-directories.md`
+is rewritten to the present: trap mode reproduces read-only directory opens, and the harness lesson
+stays, renamed in its description to what remains true (a control arm is checked first).
+
+## Point 46 — The README states trap mode's protection without its limits
+
+**Estado:** AMPLIADO
+
+- **Emerged 2026-12-23 from points 31, 32 and 45.** The README's status table marks *"Kernel
+  enforcement, file opens (seccomp user-notification …)"* as **works** (`README.md:42`). Its *What it
+  stops today* table says *"use `open` or `openat2` instead of `openat` — trapped too … all three
+  path-opening syscalls are filtered"* (`README.md:83`). Its trap-mode paragraph names the refusal of
+  writes and no other limit (`README.md:172-176`).
+
+**1. Challenge.** Each claim is narrower than it reads. `creat`, `open_by_handle_at` (point 47),
+`io_uring` (point 31) and a foreign ABI (point 32) all opened a path untrapped, and directories are
+refused (point 45). `I-16`: the product never implies protection it does not have. The fix is the
+code (points 31, 32, 45, 47–49), and the README describes what the code then does, including what
+it still does not do.
+- **Harm today:** yes, a reader trusts a row the measurements contradict. **Bias:** optimistic.
+  **Falsified by:** a README sentence about trap mode that a test in this plan contradicts.
+
+**2. Verification.** Clear and compliant: present tense, the shipped behaviour, every limit named
+beside the capability it limits.
+
+**3. Implementation**, in the same commit as the code, so the README never describes a state that
+does not exist:
+- Status row (`README.md:42`): *"Kernel enforcement, file opens (seccomp user-notification on
+  `open`, `openat`, `openat2`, `creat` and `open_by_handle_at`; `io_uring` and syscalls of a foreign
+  ABI refused in the filter; the decision is taken on what the descriptor *names*, never on the path a
+  caller typed)"*, still **works**.
+- *What it stops today* (`README.md:83`): the row becomes *"use another syscall to open a path
+  (`open`, `openat2`, `creat`, `open_by_handle_at`, `io_uring`, a 32-bit or x32 syscall) | trapped,
+  or refused in the kernel | the filter traps every path-opening syscall and refuses `io_uring` and
+  foreign ABIs"*.
+- Trap-mode paragraph (`README.md:172-176`), one sentence added: *"It reproduces read-only opens of
+  files and directories, refuses writes, FIFOs and `io_uring`, and runs native 64-bit programs only:
+  a 32-bit program gets `ENOSYS` from its first syscall."*
+- *Known gaps*: one row, *"`io_uring` opens are not seen by the sensor"* (`docs/23` point 1, M1),
+  with *"trap mode refuses `io_uring`; scope-only sessions and the sensor's record do not cover it"*.
+
+**4. Tests.** No code. **Acceptance:** `cargo xtask verify-docs` passes, and each README sentence
+above names a behaviour a test of points 31, 32, 45, 47, 48 or 49 asserts.
+
+**5. Documentation.** This point is the documentation.
+
+## Point 47 — `creat` and `open_by_handle_at` open a path without being trapped
+
+**Estado:** AMPLIADO
+
+- **Emerged 2026-12-23 reading the filter for points 31 and 32.** The filter traps three numbers
+  (`seccomp.rs:252-303`). x86-64 has two more syscalls that open a path: `creat` (85), and
+  `open_by_handle_at` (304, which needs `CAP_DAC_READ_SEARCH`).
+- **Measured on the host:** `trap_probe creat <dir>/esc-creat` under `--trap-openat --escalate
+  <dir>/esc-`: `probe: creat res=3 · ended: 0 delivered, 0 denied, 0 asked`, and the file exists. A
+  write inside the scope was made untrapped, although trap mode refuses every write.
+
+**1. Challenge.** Both are opens, and the supervisor already has the answer: `creat(path, mode)` is
+`open(path, O_CREAT | O_WRONLY | O_TRUNC, mode)`, which the subset refuses by name. Trapping them is
+two numbers in point 31's `TRAPPED` list and one decode line.
+- **Harm today:** yes, measured. **Bias:** optimistic. **Falsified by:** the probe printing `1 asked`
+  or a refusal with today's filter.
+
+**2. Verification.** Safe and conservative: both are refused, `creat` by its flags and
+`open_by_handle_at` as a shape the supervisor does not reproduce. Scope-only sessions are unchanged.
+
+**3. Implementation.**
+- `TRAPPED` gains `libc::SYS_creat` and `libc::SYS_open_by_handle_at` (x86-64; `creat` does not
+  exist on aarch64, so it sits under `cfg(target_arch = "x86_64")` with `open`).
+- `Notification::open_request` decodes `SYS_creat` as `OpenRequest { dirfd: AT_FDCWD, path_addr:
+  args[0], flags: O_CREAT | O_WRONLY | O_TRUNC }`.
+- The refusal for a shape the supervisor cannot reproduce names the syscall:
+  `Notification::shape_name()` returns `"openat2"`, `"open_by_handle_at"` or `"a syscall this
+  filter does not name"`, and the record reads *"a shape this supervisor cannot reproduce
+  ({name})"*, replacing the fixed *"(openat2)"* (`seccomp.rs:1102`), which would misname the new one.
+
+**4. Tests.**
+- New, supervised child: `creat_and_open_by_handle_at_are_trapped_and_refused_by_name`. `creat` of a
+  temporary path returns `-1` with `errno == EACCES`, the record says `O_CREAT`, and the file does
+  not exist; `open_by_handle_at` returns `-1` and the record names it.
+- **Acceptance:** `cargo test -p aisme-linux seccomp` passes; `trap_probe creat` under trap mode on
+  the host prints `res=-1`, the file is absent, and the session `0 delivered, 1 denied` (M8).
+
+**5. Documentation.** Point 46's README rows name both syscalls.
+
+## Point 48 — A FIFO in the session holds the supervisor, and every open of the session with it
+
+**Estado:** AMPLIADO
+
+- **Emerged 2026-12-23 reading `open_located`** (`seccomp.rs:911-927`): it reopens the located file
+  with `O_RDONLY`, and a FIFO opened for reading blocks until a writer appears.
+- **Measured on the host:** a FIFO in the scope, outside the escalate prefix, opened by `trap_probe
+  fifo` under trap mode: `exit 124 after 15s`, no result line and no `ended:` line. The supervisor
+  answers one notification at a time (`serve_notifications_with`, `:1081`), so while it waits, every
+  open of the session waits. Without AISME, only the opening thread would block. `I-10`: every wait
+  is bounded.
+
+**1. Challenge.** Reproducing a FIFO open faithfully would need the supervisor to block on the
+caller's behalf, which is the defect. Opening it `O_NONBLOCK` and clearing the flag hands over a
+descriptor whose reads return end-of-file at once when no writer is present, which is not what the
+caller asked for. So a FIFO is refused by name, as every shape outside the subset is.
+- **Harm today:** yes, a session can hang itself, and a hung supervisor reads as a hung agent.
+  **Bias:** towards a failure that looks like AISME's. **Falsified by:** the same run returning
+  within the timeout with today's code.
+
+**2. Verification.** Safe: the check runs on the `O_PATH` descriptor, which never blocks. Clear: the
+refusal is named. `I-15`: a scripted run that reads a FIFO fails under trap mode, which point 46's
+README sentence names.
+
+**3. Implementation.** In `serve_notifications_with`, after `locate_errno` and before the decision:
+`fstat` the located descriptor (valid on `O_PATH` since Linux 3.6); `S_ISFIFO` → `respond_deny(…,
+EACCES)` and record *"a FIFO is not reproduced: opening one would hold the supervisor until a
+writer appears"*.
+
+**4. Tests.**
+- New, supervised child: `a_fifo_is_refused_by_name_and_does_not_hold_the_supervisor`. A FIFO made
+  in a temporary directory; the child opens it read-only and gets `-1`, `errno == EACCES`, within its
+  `alarm(20)`; it then opens `/etc/hostname` and is delivered, which shows the supervisor still
+  serving; the record names the FIFO.
+- **Acceptance:** `cargo test -p aisme-linux seccomp` passes; `trap_probe fifo` on the host returns
+  within 2 s with `res=-1` (M8).
+
+**5. Documentation.** Point 46's trap-mode sentence names FIFOs.
+
+## Point 49 — The supervisor ignores flags that change what an open means, `O_NOFOLLOW` among them
+
+**Estado:** AMPLIADO
+
+- **Emerged 2026-12-23 reading `reproducible`** (`seccomp.rs:738-765`): it refuses six named flags
+  and passes every other bit, while the supervisor locates with `O_PATH | O_CLOEXEC` and reopens
+  with `O_RDONLY | O_CLOEXEC`, whatever the caller asked (`:866`, `:918`). The descriptor it hands
+  over is always close-on-exec (`newfd_flags = O_CLOEXEC`, `:1014`).
+- **Measured on the host:** a symbolic link `link → real` in the scope. Outside a session,
+  `open(link, O_RDONLY | O_NOFOLLOW)` returns `-ELOOP` (`res=-40`). Under trap mode it returns a
+  descriptor of `real` (`res=3 · 1 delivered`). A program that refuses symbolic links to defend
+  itself loses that defence under AISME. `I-03`: AISME never makes a monitored application less
+  secure than it was.
+
+**1. Challenge.** The subset's own rule is that a descriptor that does not mean what the caller
+asked for is worse than a refusal (`seccomp.rs:729-733`). A denylist of six flags cannot keep that
+rule as the kernel adds flags. An allowlist can: the flags the supervisor reproduces exactly pass,
+and every other bit is refused by name.
+- **Reproduced exactly:** `O_RDONLY`; `O_CLOEXEC`, by setting `newfd_flags` only when asked;
+  `O_NONBLOCK` and `O_NOCTTY`, passed to the reopen; `O_LARGEFILE`, a no-op on 64-bit; `O_DIRECTORY`
+  (point 45); `O_NOFOLLOW`, by locating with it and answering `ELOOP` when the located descriptor is
+  a symbolic link, which is what the kernel answers.
+- **Refused by name:** `O_CREAT`, `O_TRUNC`, `O_APPEND`, `O_EXCL`, `O_PATH`, `O_TMPFILE`, `O_DIRECT`,
+  `O_NOATIME`, `O_SYNC`, `O_DSYNC`, `O_ASYNC`, write modes, and any other bit as *"an unrecognised
+  flag bit"*.
+- **Harm today:** yes, measured for `O_NOFOLLOW`. **Bias:** optimistic, towards a security the
+  caller believes it has. **Falsified by:** the same run returning `-ELOOP` with today's code.
+
+**2. Verification.** Safe: everything not reproduced is refused, which is the subset's safe
+direction. Clear: each refusal names its flag. `O_CLOEXEC` is the one change that grants more than
+today's behaviour, by handing an inheritable descriptor when the caller asked for one, which is what
+the kernel does.
+
+**3. Implementation.**
+- `reproducible(dirfd, flags)`: masks tested first (`O_TMPFILE`, then `O_SYNC` before `O_DSYNC`),
+  then the named flags, then the access mode must be `O_RDONLY`, then
+  `flags & !(REPRODUCED | O_ACCMODE) != 0` refuses as *"an unrecognised flag bit"*. `REPRODUCED =
+  O_CLOEXEC | O_NONBLOCK | O_NOCTTY | O_LARGEFILE | O_DIRECTORY | O_NOFOLLOW`.
+- `locate_errno(pid, path, nofollow)`: adds `O_NOFOLLOW` to the `O_PATH` locate when asked. In
+  `serve_notifications_with`, after locating, an `fstat` showing `S_ISLNK` with `O_NOFOLLOW` asked
+  answers `ELOOP` and records *"the final component is a symbolic link and O_NOFOLLOW was asked"*.
+  This shares point 48's `fstat`.
+- `open_located(located, flags)` passes `flags & (O_NONBLOCK | O_NOCTTY | O_DIRECTORY)`.
+- `respond_with_fd(listener, id, fd, cloexec)` sets `newfd_flags` to `O_CLOEXEC` only when
+  `cloexec`, which is `flags & O_CLOEXEC != 0`.
+- The `reproducible` doc comment (*"Limit one of `Q-13`"*) is rewritten to describe the allowlist, and
+  the commit says so.
+
+**4. Tests.**
+- Changed: `a_flag_outside_the_subset_is_denied_by_name` gains `O_DIRECT`, `O_NOATIME`, `O_SYNC`,
+  `O_EXCL` and one unassigned bit, each refused by name, and loses `O_DIRECTORY` (point 45).
+- New, supervised child: `o_nofollow_on_a_symbolic_link_answers_eloop`: a link in a temporary
+  directory, opened with `O_NOFOLLOW`, returns `-1` and `errno == ELOOP`; the target opened with
+  `O_NOFOLLOW` is delivered.
+- New: `the_handed_descriptor_is_close_on_exec_only_when_asked`: two opens, with and without
+  `O_CLOEXEC`; `fcntl(fd, F_GETFD) & FD_CLOEXEC` matches each.
+- **Acceptance:** `cargo test -p aisme-linux seccomp` passes; `trap_probe nofollow` on the host under
+  trap mode prints `res=-40`, as it does outside a session (M8).
+
+**5. Documentation.** The `reproducible` doc comment, and point 46's README sentence, which says trap
+mode reproduces read-only opens as the caller asked for them.
+
 ---
 
 ## Order and measurements
@@ -430,11 +748,14 @@ prints its own verdict:
 | M4 | The tracepoint offsets on each kernel | the verified constants | **baseline measured**: `cargo xtask vm probe` printed `MATCHES` for all five offsets on 5.4, 5.10 and 6.8 (2026-12-22, `vm/images/*.probe.log`, local). The comparison with a runtime reader waits for point 15's reader |
 | M5 | Boot-and-load of the eBPF object per kernel in an initramfs (point 17) | under 30 s per kernel | measured when point 17 is built, because the measurement is that build; aya's `test-distro` is where it starts |
 | M6 | Three `aisme run --trap-openat --escalate /tmp/m6-` sessions on ubuntu-24.04: a native `openat`, an i386 `open` through `int 0x80`, an x32 `openat` (`m6_compat_syscalls.sh`) | native `TRAPPED`; i386 `BYPASS`, since Ubuntu keeps IA32 emulation; x32 `n/a`, since Ubuntu does not build the x32 ABI | **First guest run, 2026-12-23: no verdict.** The Python harness cannot start under `--trap-openat` (point 45). **Rebuilt with a static probe and run on the host** (kernel 7.3, IA32 emulation on, x32 off; `aisme run` is user space only): native `TRAPPED`, **i386 `BYPASS`**, x32 `n/a`. Point 32 is a live hole; the guest run confirms it on 6.8 |
+| M8 | Trap-mode correctness on the host, where `aisme run` needs no BPF: `tools/sensor-study-batch/trap_probe.c` under `--trap-openat --escalate`, one route per run (points 31, 45, 47, 48, 49) | written before the run: `creat` and `uring` open with 0 asked; `nofollow` follows the link; `dir` refused; `fifo` hangs | **Measured 2026-12-23, as predicted:** `creat res=3`, `uring res=4`, both `0 asked`; `nofollow res=3` where outside a session it is `-40`; `dir res=-13`; `fifo` `exit 124` after the timeout. After the fix: `creat`, `uring` and `fifo` refused, `nofollow -40`, `dir` a descriptor |
 | M7 | A session's `socket(AF_VSOCK, …)` on a WSL2 guest (point 34) | succeeds, since no AISME hook names vsock | measured with `F3.EN.10`, which does not exist yet; until then point 34 is a design requirement |
 
 **Then, by area, each through `challenge-ampliar` in this order:**
-1. **Holes in what is enforced today, first:** points 31, 32 and 45 concern `aisme run --trap-openat`,
-   which exists. M6 shows 32 is live. Point 35 corrects a plan row. Point 12's ADR comes next, since
+1. **Holes in what is enforced today, first:** points 31, 32, 45, 47, 48 and 49 concern
+   `aisme run --trap-openat`, which exists, and M6 and M8 show each is live. Point 46 is their README,
+   in the same commit. Implementation order: 49 (the allowlist), 45, 48, then 31, 32 and 47 (the
+   filter), then 46. Point 35 corrects a plan row. Point 12's ADR comes next, since
    M2 changes the tier model.
 2. Q1 and Q3, points 1, 2, 8, 9, 10, 36, 37: blind spots and loss, because they decide what the
    evidence can claim.
@@ -487,6 +808,11 @@ points 31–44.
   `aya-obj/Cargo.toml:6`). M3 settled it, and it found the cause in the object, not in the library.
 - *"The aya version behind `F2.WS.04`'s blocker is three minor releases old"* (point 16's first
   title). **Wrong twice:** 0.14 to 0.16 is two minor releases, and the version is not the cause.
+- *"All three path-opening syscalls are filtered"* (the README's *What it stops today*, and the
+  filter's own comment, *"Three syscalls open a path"*). **Incomplete:** `creat`, `open_by_handle_at`
+  and `io_uring` open a path too, and a foreign ABI reaches the same calls by other numbers (points 31,
+  32, 47, M8). Lesson: a list of the ways to do something is checked against the kernel's own table,
+  not against the ways one remembers.
 - *M6's first harness: "Python's standard library is enough to drive three opens under
   `--trap-openat`."* **False:** Python cannot start under trap mode (point 45). The guest printed
   three `CRASHED` verdicts that measured nothing, and the script showed only six lines per session,
@@ -528,3 +854,5 @@ verifies updates with minisign (point 20); tetragon enforces inline by return ov
 14. That `fmod_ret` on `security_file_open` needs `CONFIG_BPF_LSM=y` in the kernel's build, though not
     `bpf` in the active list (point 12). Both kernels that denied have it; no kernel without it was
     tried.
+15. That no other device or file type blocks the supervisor's reopen the way a FIFO does (point 48).
+    Character devices that block on open, such as a modem line, were not tried.

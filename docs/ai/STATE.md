@@ -384,7 +384,9 @@ all `PENDIENTE`, none in F2's scope. The batch is measured, each against its pre
 - **M3, host: `F2.WS.04`'s `unexpected BTF type id 45` is a forward-declared LPM key** in the policy
   object; aya-obj 0.6 fails on it as 0.3.0 does (point 16).
 - **M6, host: the escalate trap of `aisme run --trap-openat` is bypassed by an i386 `int 0x80`
-  open** (point 32); the guest run on 6.8 is owed. Its first harness found point 45: trap mode
+  open** (point 32); the guest run on 6.8 is owed.
+- **M8, host: the same trap is bypassed by `creat` and `io_uring`, ignores `O_NOFOLLOW`, and hangs on a
+  FIFO** (points 31, 47, 48, 49). Points 31, 32 and 45–49 are amplified and are `docs/25`'s step 2. Its first harness found point 45: trap mode
   refuses directory opens, so Python, `ls` and `find` cannot run under it, which the README does not
   say.
 

@@ -26,7 +26,7 @@ built or run. Citations read `repo@commit:path:line`.
 | `SigmaHQ/sigma` | `7e5653f` | rules: Detection Rule License 1.1, attribution required; the specification is public domain (`sigma@7e5653f:LICENSE`) | rules, with attribution |
 
 **Two files.** The points are numbered once across this file and `docs/24`. Points 1–22 are here, and
-points 23–45, the order of work, the measurements, the fallen claims and the register are in
+points 23–49, the order of work, the measurements, the fallen claims and the register are in
 `docs/24`. A point number names one point in either file.
 
 **Relation to other plans.** Nothing here enters F2: its out-of-scope list is binding. The points
@@ -58,7 +58,7 @@ their patterns give *unbreakable traceability* and *inviolable detections*.
 | Q1 | **Blind spots:** which actions of a session can happen without producing an event? | 1–4, 36, 37 |
 | Q2 | **Identity and order:** can an event be joined to the wrong process or the wrong moment? | 5–7, 38–40 |
 | Q3 | **Loss:** when events are lost, is the gap recorded where it happened, and can a flood of one kind hide another? | 8–11 |
-| Q4 | **Enforcement and trust:** can a decision be missed or bypassed silently, and can anything AISME loads (offsets, policy, rules, compiled artifacts) be swapped to blind or steer it? | 12–22, 31–35, 41, 42, 45 |
+| Q4 | **Enforcement and trust:** can a decision be missed or bypassed silently, and can anything AISME loads (offsets, policy, rules, compiled artifacts) be swapped to blind or steer it? | 12–22, 31–35, 41, 42, 45–49 |
 | Q5 | **Honesty of every surface:** do the CLI, the GUI and the fixture's manifest show what AISME cannot see? | 23–27, 43, 44 |
 
 Points 28–30 reformulate three points of `docs/22` and belong to that plan's runs.
@@ -564,5 +564,5 @@ the plan:
 
 ---
 
-**Continued in `docs/24`:** points 23–45, the order of work, the measurement batch, the fallen
+**Continued in `docs/24`:** points 23–49, the order of work, the measurement batch, the fallen
 claims and the register of claims not verified.

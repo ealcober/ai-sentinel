@@ -12,6 +12,7 @@ nothing.
 | M2 | Can `fmod_ret` on `security_file_open` deny an open without `bpf` in the active LSM list? (point 12) | guest, no AISME binary | `m2_fmod_ret.sh` |
 | M3 | Is `F2.WS.04`'s `unexpected BTF type id 45` aya-obj 0.3.0's, or the object's? (point 16) | host: parsing only, no `bpf(2)` call | `m3_parse/` |
 | M6 | Does an open made through another syscall ABI (i386 `int 0x80`, x32) escape `aisme run --trap-openat`'s escalate trap? (point 32) | guest, with the AISME binaries | `m6_compat_syscalls.sh`, which embeds `m6_probe.c` |
+| M8 | Does each other route to a path (`creat`, `io_uring`, `O_NOFOLLOW` on a link, a directory, a FIFO) behave under `--trap-openat` as the subset says? (points 31, 45, 47, 48, 49) | host: `aisme run` is Landlock and seccomp, no BPF | `trap_probe.c` |
 
 M4, the tracepoint offsets on each kernel, is already measured by `cargo xtask vm probe`. M5, the
 initramfs kernel matrix, is measured when `docs/23` point 17 is built, because the measurement is
@@ -52,6 +53,21 @@ cargo xtask vm run ubuntu-24.04 --with-dist -- "$(cat tools/sensor-study-batch/m
 cargo +stable run -q --release --manifest-path tools/sensor-study-batch/m3_parse/Cargo.toml -- \
   crates/aisme-ebpf-policy/target/bpfel-unknown-none/release/aisme-ebpf-policy
 ```
+
+M8 runs on the host, as GATE F2's enforcement lines do: trap mode loads no BPF. One probe per run,
+against a daemon started by hand, with the route and the session's `ended:` line read together:
+
+```bash
+gcc -O1 -static -Wall -Wextra -Werror -o /tmp/trap-probe tools/sensor-study-batch/trap_probe.c
+B=target/x86_64-unknown-linux-gnu/release; W=$(mktemp -d); mkdir -p "$W/wal" "$W/scope"
+"$B/aisme-agentd" --run "$W/wal" --serve-ipc "$W/a.sock" > "$W/agentd.log" 2>&1 &
+AISME_AGENTD_SOCKET="$W/a.sock" timeout 10 "$B/aisme" run --scope "$W/scope" --trap-openat \
+  --escalate "$W/scope/esc-" -- /tmp/trap-probe creat "$W/scope/esc-creat"
+```
+
+The other modes are `uring`, `nofollow` (on a symbolic link), `dir` and `fifo` (on a FIFO outside
+the escalate prefix, which is the case that reaches the reopen). Each prints `probe: <mode> res=<n>`,
+and `aisme run` prints the session's `ended: … delivered, … denied, … asked`.
 
 `m3_parse` is not a workspace member and has its own `[workspace]` table. It needs `cargo +stable`
 because aya-obj 0.6 declares `rust-version` 1.98, and the repository pins 1.97.1.

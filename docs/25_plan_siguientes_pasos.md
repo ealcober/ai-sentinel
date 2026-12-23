@@ -46,15 +46,17 @@ closes, so an interrupted session resumes at the first step that is not done.
 - **Predicted:** native `TRAPPED`, i386 `BYPASS`, x32 `n/a`.
 - **Then:** the agent records the result in `docs/24` point 32 and the measurement table.
 
-## Step 2 — Amplify the holes in shipped code: `docs/24` points 31, 32 and 45
+## Step 2 — Close the holes in shipped code: `docs/24` points 31, 32 and 45–49
 
-**Estado:** PENDIENTE
+**Estado:** AMPLIADO
 
-- **Why:** they concern `aisme run --trap-openat`, which exists today. Point 31: `io_uring` skips the
-  trap. Point 32: a non-native ABI skips it. Point 45: trap mode refuses directory opens, so Python,
-  `ls` and `find` cannot run, and the README does not say so.
-- **Who:** the agent, with `/challenge-ampliar docs/24` points 31, 32, 45. Then
-  `/challenge-implementar`, a commit by the owner, and `/challenge-revision`.
+- **Why:** they concern `aisme run --trap-openat`, which exists today, and each is measured (M6, M8).
+  Point 31: `io_uring` skips the trap. Point 32: a non-native ABI skips it. Point 45: trap mode
+  refuses directory opens, so Python, `ls` and `find` cannot run. Point 47: `creat` and
+  `open_by_handle_at` skip it. Point 48: a FIFO holds the supervisor. Point 49: flags such as
+  `O_NOFOLLOW` are ignored. Point 46: the README says what the trap does and does not do.
+- **Amplified 2026-12-23.** Next: `/challenge-implementar docs/24` for these seven points, a commit
+  by the owner, then `/challenge-revision`.
 
 ## Step 3 — Implement `docs/22`'s amplified points
 

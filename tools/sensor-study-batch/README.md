@@ -11,7 +11,7 @@ nothing.
 | M1 | Does a file opened through `io_uring` reach the sensor? (`docs/23` point 1) | guest, with the AISME binaries | `m1_io_uring.sh` |
 | M2 | Can `fmod_ret` on `security_file_open` deny an open without `bpf` in the active LSM list? (point 12) | guest, no AISME binary | `m2_fmod_ret.sh` |
 | M3 | Is `F2.WS.04`'s `unexpected BTF type id 45` aya-obj 0.3.0's, or the object's? (point 16) | host: parsing only, no `bpf(2)` call | `m3_parse/` |
-| M6 | Does an open made through another syscall ABI (i386 `int 0x80`, x32) escape `aisme run --trap-openat`'s escalate trap? (point 32) | guest, with the AISME binaries | `m6_compat_syscalls.sh` |
+| M6 | Does an open made through another syscall ABI (i386 `int 0x80`, x32) escape `aisme run --trap-openat`'s escalate trap? (point 32) | guest, with the AISME binaries | `m6_compat_syscalls.sh`, which embeds `m6_probe.c` |
 
 M4, the tracepoint offsets on each kernel, is already measured by `cargo xtask vm probe`. M5, the
 initramfs kernel matrix, is measured when `docs/23` point 17 is built, because the measurement is
@@ -29,8 +29,12 @@ A cloud image has Python 3, because cloud-init is Python, and it has no compiler
   instructions were checked byte for byte against clang's assembly of the same program. The program
   returns `-EACCES` only for a process named `m2-target`, a copy of `cat`, so nothing else on the
   guest is affected. It stays attached only while the script's Python process holds its descriptor.
-- **M6** issues its i386 `open` from 16 bytes of machine code in an executable page, checked with
-  `objdump`, and its x32 `openat` through `syscall(2)` with the x32 bit set.
+- **M6** cannot use Python: under `--trap-openat` the supervisor refuses directory opens, and
+  Python's importer lists directories, so it cannot start (`docs/24` point 45). Its opens come from
+  `m6_probe.c`, a static binary with no libc and no loader, so the measured open is the only one the
+  process makes. The guest has no compiler, so `build_m6_probe.sh` builds the probe and embeds it,
+  base64, in `m6_compat_syscalls.sh`, and the guest prints its sha256. `build_m6_probe.sh --check`
+  says whether the embedded bytes match a fresh build of the source.
 
 ## Run
 
@@ -43,6 +47,7 @@ cargo xtask vm run ubuntu-24.04 --with-dist -- "$(cat tools/sensor-study-batch/m
 cargo xtask vm run ubuntu-24.04 -- "$(cat tools/sensor-study-batch/m2_fmod_ret.sh)"
 cargo xtask vm run debian-11 -- "$(cat tools/sensor-study-batch/m2_fmod_ret.sh)"
 cargo xtask vm run ubuntu-20.04 -- "$(cat tools/sensor-study-batch/m2_fmod_ret.sh)"
+sh tools/sensor-study-batch/build_m6_probe.sh --check    # the embedded probe matches m6_probe.c
 cargo xtask vm run ubuntu-24.04 --with-dist -- "$(cat tools/sensor-study-batch/m6_compat_syscalls.sh)"
 cargo +stable run -q --release --manifest-path tools/sensor-study-batch/m3_parse/Cargo.toml -- \
   crates/aisme-ebpf-policy/target/bpfel-unknown-none/release/aisme-ebpf-policy
@@ -58,9 +63,11 @@ because aya-obj 0.6 declares `rust-version` 1.98, and the repository pins 1.97.1
 | M1 | `GAP`: the `io_uring` open read the file, and the sensor recorded nothing for it. `COVERED`: the sensor recorded it. `SKIP`: `io_uring` is unavailable, or its open failed. `FAIL`: the control open was not sensed. |
 | M2 | `DENIES`: `m2-target` refused while attached, `cat` not, and both read again once detached. `LOADS, DOES NOT DENY`. `REFUSED at load` or `REFUSED at attach`, with errno and the verifier's last lines. `INCONCLUSIVE`: a control failed. |
 | M3 | one line per aya-obj version: `parsed`, with its maps, or `ERROR` with the full error chain |
-| M6 | one line per ABI: `TRAPPED` (the supervisor was asked), `BYPASS` (a descriptor with 0 asked), `n/a` (the kernel refused the ABI), `CRASHED` (no result line; a signal is the likely refusal) |
+| M6 | the native control first: `TRAPPED` (the supervisor was asked) or not. When it is not, i386 and x32 are `INCONCLUSIVE`, because the harness failed, not the ABI. Otherwise one line per ABI: `TRAPPED`, `BYPASS` (a descriptor with 0 asked), `n/a` (the kernel refused the ABI), `CRASHED` (no result line) |
 
 ## Exit codes
 
 The guest scripts always exit 0, because `vm run` reports the guest's output and the verdict is the
 line. `m3-parse` exits 0 when both parses ran, whatever they said, and 2 on a usage or read error.
+`build_m6_probe.sh` exits 0 when it embedded the probe or, with `--check`, when the embedded probe
+matches; 1 when `--check` finds a difference; 2 without `gcc` or outside the repository.

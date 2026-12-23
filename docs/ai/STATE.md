@@ -371,13 +371,19 @@ or a new session in this distribution opened from Windows. A third option, the o
 
 ## Open, not blocking
 
-**`docs/23` and `docs/24` study fourteen open projects against this plan (2026-12-23).** 44 points,
-all `PENDIENTE`, none in F2's scope, 22 per file. Two are holes in what ships today: the escalate
-trap of `aisme run --trap-openat` does not see `io_uring` (point 31), and it allows every syscall of
-a non-native ABI (point 32). Measured on the host (M3): `F2.WS.04`'s `unexpected BTF type id 45` is
-a forward-declared LPM key type in the policy object, and aya-obj 0.6 fails on it as 0.3.0 does, so
-an aya upgrade does not unblock it (point 16). The guest batch (M1, M2, M6) is scripted in
-`tools/sensor-study-batch/`, each with its prediction, and is the owner's to run.
+**`docs/23` and `docs/24` study fourteen open projects against this plan (2026-12-23).** 45 points,
+all `PENDIENTE`, none in F2's scope. The batch is measured, each against its prediction:
+- **M1, guest, 6.8: `GAP`.** An `io_uring` open reads a file in a session and the sensor records
+  nothing (point 1; point 2 is the remedy).
+- **M2, guest: `fmod_ret` on `security_file_open` denies on 6.8 and 5.10** without `bpf` in the
+  active LSM list, and 5.4 refuses it. L2 can deny in kernel without a reboot, so point 12 goes to an
+  ADR, which qualifies `H-16`.
+- **M3, host: `F2.WS.04`'s `unexpected BTF type id 45` is a forward-declared LPM key** in the policy
+  object; aya-obj 0.6 fails on it as 0.3.0 does (point 16).
+- **M6, host: the escalate trap of `aisme run --trap-openat` is bypassed by an i386 `int 0x80`
+  open** (point 32); the guest run on 6.8 is owed. Its first harness found point 45: trap mode
+  refuses directory opens, so Python, `ls` and `find` cannot run under it, which the README does not
+  say.
 
 **What an agent can write under each supervision mode, measured** for the README's *Monitor an
 agent*: `--trap-openat` refused a write inside the scope and a write to `/dev/null`; scope-only

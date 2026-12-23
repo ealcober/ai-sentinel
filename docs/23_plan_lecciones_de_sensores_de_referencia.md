@@ -26,7 +26,7 @@ built or run. Citations read `repo@commit:path:line`.
 | `SigmaHQ/sigma` | `7e5653f` | rules: Detection Rule License 1.1, attribution required; the specification is public domain (`sigma@7e5653f:LICENSE`) | rules, with attribution |
 
 **Two files.** The points are numbered once across this file and `docs/24`. Points 1–22 are here, and
-points 23–44, the order of work, the measurements, the fallen claims and the register are in
+points 23–45, the order of work, the measurements, the fallen claims and the register are in
 `docs/24`. A point number names one point in either file.
 
 **Relation to other plans.** Nothing here enters F2: its out-of-scope list is binding. The points
@@ -58,7 +58,7 @@ their patterns give *unbreakable traceability* and *inviolable detections*.
 | Q1 | **Blind spots:** which actions of a session can happen without producing an event? | 1–4, 36, 37 |
 | Q2 | **Identity and order:** can an event be joined to the wrong process or the wrong moment? | 5–7, 38–40 |
 | Q3 | **Loss:** when events are lost, is the gap recorded where it happened, and can a flood of one kind hide another? | 8–11 |
-| Q4 | **Enforcement and trust:** can a decision be missed or bypassed silently, and can anything AISME loads (offsets, policy, rules, compiled artifacts) be swapped to blind or steer it? | 12–22, 31–35, 41, 42 |
+| Q4 | **Enforcement and trust:** can a decision be missed or bypassed silently, and can anything AISME loads (offsets, policy, rules, compiled artifacts) be swapped to blind or steer it? | 12–22, 31–35, 41, 42, 45 |
 | Q5 | **Honesty of every surface:** do the CLI, the GUI and the fixture's manifest show what AISME cannot see? | 23–27, 43, 44 |
 
 Points 28–30 reformulate three points of `docs/22` and belong to that plan's runs.
@@ -98,8 +98,17 @@ the plan:
   comments pin the probed function's prototype per kernel version (`:9-16`).
 - **AISME today:** file observation is `sys_enter_openat`/`sys_exit_openat` and the `openat2` pair
   (`F3.OB.03` row (`:1735`)). `io_uring` appears nowhere in the plan.
-- **Proposal:** measure first (batch M1). If an `IORING_OP_OPENAT` inside a session produces no
-  sensor event, the gap is closed by point 2. Until then it is a declared coverage gap, shown as such
+- **Measured 2026-12-23 (M1), ubuntu-24.04, kernel 6.8.0-138, `io_uring_disabled` 0.** Inside an
+  `aisme run` session with the sensor attached, the control open through `openat` is recorded and the
+  `io_uring` open is not:
+  ```
+  run: m1: uring res=6 user_data=0x4d31
+  run: m1: uring read b'uring\n'
+  WAL: 1 event(s) for /tmp/m1-control (openat) · 0 for /tmp/m1-uring (io_uring)
+  M1: GAP - the io_uring open returned descriptor 6 and read the file, and the sensor recorded 0 events for it
+  ```
+  The prediction held. The kernel dropped 0 events, so the gap is the probe's coverage, not loss.
+- **Proposal:** point 2 closes the gap. Until it lands, the gap is declared and shown as such
   (`I-16`, `I-17`).
 - **Compliance:** observation only (`I-01`); a kprobe needs no reboot (`H-16`).
 - **Harm today:** a possible blind spot: an agent's file access through `io_uring` would be unseen,
@@ -320,8 +329,26 @@ the plan:
   so an ADR, which `H-16` is then amended by rather than contradicted.
 - **Compliance:** `I-09`: an `fmod_ret` program reads maps and returns, like the LSM programs.
   The same verifier-friendliness harness applies (`F3.EN.08` row (`:1775`)).
-- **Falsified by:** M2 refused at load on the stock matrix kernels. Then `H-16` stands as written
-  and this point closes.
+- **Measured 2026-12-23 (M2).** The program denied while attached, only for its target, and
+  stopped when detached, on both kernels whose active LSM list lacks `bpf`:
+
+  | Guest | Kernel | `lsm` | `CONFIG_BPF_LSM` | Verdict |
+  |---|---|---|---|---|
+  | ubuntu-24.04 | 6.8.0-138 | lockdown,capability,landlock,yama,apparmor | y | **DENIES** |
+  | debian-11 | 5.10.0-46 | lockdown,capability,yama,apparmor,tomoyo | y | **DENIES** |
+  | ubuntu-20.04 | 5.4.0-216 | lockdown,capability,yama,apparmor | none in `/boot` | `REFUSED at load`, errno 22, empty verifier log |
+
+  The 5.4 result is the predicted control. On 5.10 and 6.8 the target exited 127 with *"error while
+  loading shared libraries: libc.so.6: cannot open shared object file"*: the refused open was the
+  dynamic loader's, so the errno is seen indirectly. `cat` read the file throughout, and the target
+  read it again once detached.
+- **Consequence:** L2 can deny in the kernel, on the kernel-resolved `struct file`, without
+  `bpf` in the active LSM list and without a reboot, wherever the kernel has `fmod_ret` (5.7 and later)
+  and, as far as measured, `CONFIG_BPF_LSM=y`. That changes the tier model of §2.2.1 and qualifies
+  `H-16`, so the point goes to an ADR. `challenge-ampliar` writes it, after two more measurements: a
+  static target that prints the errno it receives, and a kernel built without `CONFIG_BPF_LSM`
+  (`docs/24`'s register item 14).
+- **Falsified by:** the ADR's measurements failing to reproduce a denial on a stock matrix kernel.
 
 ## Point 13 — An enforcement decision that is not applied is counted, by reason
 
@@ -537,5 +564,5 @@ the plan:
 
 ---
 
-**Continued in `docs/24`:** points 23–44, the order of work, the measurement batch, the fallen
+**Continued in `docs/24`:** points 23–45, the order of work, the measurement batch, the fallen
 claims and the register of claims not verified.

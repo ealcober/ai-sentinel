@@ -2,9 +2,9 @@
 
 **Written 2026-12-23.** The second of two files of one study. `docs/23` holds its frame: the sources
 with their commits and licences, the question reformulated as five measurable ones, what AISME
-already has, what is rejected and why, and points 1–22. This file holds points 23–44, the order of
-work, the measurement batch, the fallen claims and the register. A point number names one point in
-either file.
+already has, what is rejected and why, and points 1–22. This file holds points 23–45, the order of
+work, the measurement batch, the fallen claims and the register. Point 45 emerged from the
+measurements and follows 44 here. A point number names one point in either file.
 
 Every point is `PENDIENTE`. Each goes through `challenge-ampliar` before any implementation, and
 every kernel claim it rests on is in the measurement batch or the register, not in the prose.
@@ -177,9 +177,22 @@ remedy (A) for point 40 on 2026-12-23.
   opens an escalate-class path without asking, a non-native arch and the x32 bit are denied or
   trapped, never allowed. Which of the two is `challenge-ampliar`'s question, since the supervisor
   can read an i386 pointer but `ADDFD` must still hand back a descriptor (`I-28`).
-- **Harm today:** if M6 shows `BYPASS`, the escalate class is decoration for any session that can
-  run 32-bit code, which an agent can write. **Bias:** optimistic. **Falsified by:** M6 printing
-  `TRAPPED` or `n/a` for both foreign ABIs.
+- **Measured 2026-12-23 (M6), on the host,** kernel 7.3.9-76070309 with `CONFIG_IA32_EMULATION=y`
+  and the x32 ABI not built. `aisme run` is Landlock and seccomp in user space, with no BPF, as
+  GATE F2's enforcement lines were run. Three sessions with `--trap-openat --escalate`, the opens made
+  by `tools/sensor-study-batch/m6_probe.c` (sha256 `5a98d31ec1573b15`):
+  ```
+  native: m6: native res=-13      ended: 0 delivered, 1 denied, 1 asked    M6: native: TRAPPED
+  i386:   m6: i386 res=3 read 'i386'   ended: 0 delivered, 0 denied, 0 asked    M6: i386: BYPASS
+  x32:    m6: x32 res=-38         ended: 0 delivered, 0 denied, 0 asked    M6: x32: n/a
+  ```
+  The prediction held. The escalate class was read without the question through `int 0x80`. The guest
+  run on 6.8 is owed, as the measurement of record. The denial rules that the supervisor enforces go
+  through the same trap, so by construction they share the hole (reasoned, not measured); Landlock's
+  denials do not, because Landlock is an LSM and sees every open.
+- **Harm today:** yes. The escalate class is decoration for any session that can run 32-bit code,
+  which an agent can write. **Bias:** optimistic. **Falsified by:** the guest run printing `TRAPPED`
+  or `n/a` for both foreign ABIs.
 
 ## Point 33 — The agent-configuration class has a fourth route: read-only binds over a writable root
 
@@ -372,6 +385,35 @@ remedy (A) for point 40 on 2026-12-23.
   coverage for what an agent's subprocesses do that no agent-specific detector names.
 - **Falsified by:** the benign corpus producing notifications that the twin rule cannot silence.
 
+## Point 45 — `--trap-openat` refuses directory opens, so Python, `ls` and `find` cannot run under it
+
+**Estado:** PENDIENTE
+
+- **Emerged 2026-12-23 from M6's first guest run,** which printed denials and no result for every
+  session, including the native control. Reproduced on the host, where `aisme run` needs no BPF:
+  ```
+  cat /etc/hostname:   exit 0 · ended: 4 delivered, 0 denied, 0 asked · O_DIRECTORY denials: 0
+  ls /etc:             exit 2 · ended: 10 delivered, 23 denied, 0 asked · O_DIRECTORY denials: 1
+  find /etc/ssl:       exit 1 · ended: 11 delivered, 23 denied, 0 asked · O_DIRECTORY denials: 1
+  python3 -I -c pass:  exit 1 · ended: 9 delivered, 12 denied, 0 asked · O_DIRECTORY denials: 2
+                       Fatal Python error: Failed to import encodings module
+  ```
+- **AISME today:** the supervisor reproduces a read-only open relative to the working directory and
+  refuses every other shape, naming the flag, `O_DIRECTORY` among them
+  (`crates/aisme-linux/src/seccomp.rs:727-765`). The README states that trap mode refuses every
+  **write** and recommends it *"for scripted runs and testing"* (`README.md:172-176`). It does not
+  state that a read-only directory open is refused too, so any interpreter whose importer lists
+  directories cannot start.
+- **Harm today:** a documented mode fails for most scripted runs, and a user reads the failure as
+  the tool's own. **Bias:** optimistic, in the documentation.
+- **Proposal:** a read-only `O_DIRECTORY` open, with no create, truncate or temporary-file flag, joins
+  the reproducible subset. A directory descriptor opened by the supervisor and handed over with
+  `ADDFD` means what the caller asked for, which is the subset's own test, and `I-28` holds: the caller
+  never re-resolves the path. Until then, the README's trap-mode paragraph and its *Known gaps* row
+  name the limit.
+- **Falsified by:** a directory open whose reproduced descriptor differs observably from the caller's
+  own, which `challenge-ampliar` checks with `getdents64` on both.
+
 ---
 
 ## Order and measurements
@@ -382,17 +424,18 @@ prints its own verdict:
 
 | # | Measurement | Prediction | What each outcome means |
 |---|---|---|---|
-| M1 | In an `aisme run` session on ubuntu-24.04, one `IORING_OP_OPENAT` through raw `io_uring` syscalls, beside an `openat` control; the WAL's events for each file (`m1_io_uring.sh`) | `GAP`: the control is sensed, the `io_uring` open reads the file and records **0** events | `GAP` → point 1 is a real gap, and point 2 is the remedy; `COVERED` → point 1 closes |
-| M2 | An `fmod_ret/security_file_open` program that returns `-EACCES` for one command name, on ubuntu-24.04 (6.8) and debian-11 (5.10), both `CONFIG_BPF_LSM=y` with `bpf` absent from the active list, and on ubuntu-20.04 (5.4) as the control (`m2_fmod_ret.sh`) | 5.4: `REFUSED at load`; 5.10 and 6.8: **unknown**, which is the point | `DENIES` → point 12 goes to an ADR; `REFUSED` → point 12 closes and `H-16` stands |
+| M1 | In an `aisme run` session on ubuntu-24.04, one `IORING_OP_OPENAT` through raw `io_uring` syscalls, beside an `openat` control; the WAL's events for each file (`m1_io_uring.sh`) | `GAP`: the control is sensed, the `io_uring` open reads the file and records **0** events | **Measured 2026-12-23: `GAP`**, as predicted (point 1) |
+| M2 | An `fmod_ret/security_file_open` program that returns `-EACCES` for one command name, on ubuntu-24.04 (6.8) and debian-11 (5.10), both `CONFIG_BPF_LSM=y` with `bpf` absent from the active list, and on ubuntu-20.04 (5.4) as the control (`m2_fmod_ret.sh`) | 5.4: `REFUSED at load`; 5.10 and 6.8: **unknown**, which is the point | **Measured 2026-12-23: `DENIES` on 6.8 and 5.10, `REFUSED at load` on 5.4.** Point 12 goes to an ADR |
 | M3 | **Measured 2026-12-23**, on the host, parsing only: the policy object under `aya-obj` 0.3.0 and 0.6.0 (`m3_parse/`) | written before the run: fails identically, because `type_size` is unchanged | **both `unexpected BTF type id 45`**; type 45 is a forward-declared key struct. An upgrade does not unblock `F2.WS.04` (point 16) |
 | M4 | The tracepoint offsets on each kernel | the verified constants | **baseline measured**: `cargo xtask vm probe` printed `MATCHES` for all five offsets on 5.4, 5.10 and 6.8 (2026-12-22, `vm/images/*.probe.log`, local). The comparison with a runtime reader waits for point 15's reader |
 | M5 | Boot-and-load of the eBPF object per kernel in an initramfs (point 17) | under 30 s per kernel | measured when point 17 is built, because the measurement is that build; aya's `test-distro` is where it starts |
-| M6 | Three `aisme run --trap-openat --escalate /tmp/m6-` sessions on ubuntu-24.04: a native `openat`, an i386 `open` through `int 0x80`, an x32 `openat` (`m6_compat_syscalls.sh`) | native `TRAPPED`; i386 `BYPASS`, since Ubuntu keeps IA32 emulation; x32 `n/a`, since Ubuntu does not build the x32 ABI | any `BYPASS` → point 32 is a live hole in the escalate class; `TRAPPED` or `n/a` for both → point 32 closes |
+| M6 | Three `aisme run --trap-openat --escalate /tmp/m6-` sessions on ubuntu-24.04: a native `openat`, an i386 `open` through `int 0x80`, an x32 `openat` (`m6_compat_syscalls.sh`) | native `TRAPPED`; i386 `BYPASS`, since Ubuntu keeps IA32 emulation; x32 `n/a`, since Ubuntu does not build the x32 ABI | **First guest run, 2026-12-23: no verdict.** The Python harness cannot start under `--trap-openat` (point 45). **Rebuilt with a static probe and run on the host** (kernel 7.3.9, IA32 emulation on, x32 off; `aisme run` is user space only): native `TRAPPED`, **i386 `BYPASS`**, x32 `n/a`. Point 32 is a live hole; the guest run confirms it on 6.8 |
 | M7 | A session's `socket(AF_VSOCK, …)` on a WSL2 guest (point 34) | succeeds, since no AISME hook names vsock | measured with `F3.EN.10`, which does not exist yet; until then point 34 is a design requirement |
 
 **Then, by area, each through `challenge-ampliar` in this order:**
-1. **Holes in what is enforced today, first:** points 31 and 32 concern `aisme run --trap-openat`,
-   which exists, and M6 decides 32. Point 35 corrects a plan row.
+1. **Holes in what is enforced today, first:** points 31, 32 and 45 concern `aisme run --trap-openat`,
+   which exists. M6 shows 32 is live. Point 35 corrects a plan row. Point 12's ADR comes next, since
+   M2 changes the tier model.
 2. Q1 and Q3, points 1, 2, 8, 9, 10, 36, 37: blind spots and loss, because they decide what the
    evidence can claim.
 3. Q2, points 5, 6, 7, 38, 39, 40: identity, with its ADR. Points 5 and 38 share the header's
@@ -444,6 +487,11 @@ points 31–44.
   `aya-obj/Cargo.toml:6`). M3 settled it, and it found the cause in the object, not in the library.
 - *"The aya version behind `F2.WS.04`'s blocker is three minor releases old"* (point 16's first
   title). **Wrong twice:** 0.14 to 0.16 is two minor releases, and the version is not the cause.
+- *M6's first harness: "Python's standard library is enough to drive three opens under
+  `--trap-openat`."* **False:** Python cannot start under trap mode (point 45). The guest printed
+  three `CRASHED` verdicts that measured nothing, and the script showed only six lines per session,
+  so the reason was out of sight. Lessons: a control that fails says the harness failed, and the
+  rebuilt script says `INCONCLUSIVE` then; and output is not truncated before it has been read.
 
 **Verified as stated:** kunai orders events chronologically before delivery (point 7); rustinel ties
 process identity to the start time in clock ticks (`rustinel@4071bc0:src/utils/process.rs:92`) and
@@ -477,3 +525,6 @@ verifies updates with minisign (point 20); tetragon enforces inline by return ov
 12. That no Landlock right governs `connect(2)` to a pathname UNIX socket (point 35). From codex's
     README; not read from the kernel's Landlock documentation in this study.
 13. That JIT runtimes do not issue syscalls from their anonymous code pages (point 37). Not measured.
+14. That `fmod_ret` on `security_file_open` needs `CONFIG_BPF_LSM=y` in the kernel's build, though not
+    `bpf` in the active list (point 12). Both kernels that denied have it; no kernel without it was
+    tried.

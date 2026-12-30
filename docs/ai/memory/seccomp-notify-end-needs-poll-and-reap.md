@@ -20,4 +20,4 @@ count it added. That is one process, not the session.
 while the loop runs (`next_held` in `crates/aisme-linux/src/seccomp.rs`, `aisme run`). Measure anything
 about the notifier's lifetime in the 6.8 guest.
 
-**Source:** `docs/24` point 52, measured in a guest 2026-12-23
+**Source:** `docs/24` point 52, measured in a 6.8 guest: the hang on 2026-12-23, the end on 2026-12-30

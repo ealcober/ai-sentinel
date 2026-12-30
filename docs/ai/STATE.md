@@ -393,9 +393,9 @@ none in F2's scope except the trap's own fixes: points 31, 32, 45–50, 52 and 5
   filter traps every path-opening syscall and refuses `io_uring` and foreign ABIs, the supervisor
   reproduces an allowlist of flags and directories, and refuses FIFOs. On the host, every route of
   M6 and M8 is now trapped or refused.
-- **Audited 2026-12-30, not sealed.** 31 and 45–50 are `AUDITADO`. Two defects the audit closed: a
-  trap-mode session never ended before Linux 6.11 (point 52, `BLOQUEO` until M6 runs again in the 6.8
-  guest, as is 32), and `/proc/self` named the supervisor (point 53). Open: a process that outlives
+- **Audited and sealed 2026-12-30:** 31, 32, 45–50, 52 and 53. Two defects the audit closed: a
+  trap-mode session never ended before Linux 6.11 (point 52), and `/proc/self` named the supervisor
+  (point 53). M6 in a 6.8 guest gave its three verdicts as predicted. Open: a process that outlives
   its parent is refused (point 54).
 - **`cargo test --workspace`: 453 passed, 0 failed** (2026-12-30). The one red test, which expected
   the sealed fixture's provenance to be empty, builds its own (`docs/24` point 50). The commit gate

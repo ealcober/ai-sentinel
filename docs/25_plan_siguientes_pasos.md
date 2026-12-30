@@ -26,13 +26,13 @@ closes, so an interrupted session resumes at the first step that is not done.
 | `docs/20` | 10 `IMPLEMENTADO` | nothing |
 | `docs/21` | 2 `IMPLEMENTADO`, 5 `AMPLIADO` | points 3–6 are implemented as `docs/22` point 35; point 7 is already in `rec.sh` |
 | `docs/22` | 33 `AUDITADO`, 3 `IMPLEMENTADO`, 6 `AMPLIADO`, 1 `PENDIENTE` | implement 35, 36, 37, 40, 41, 42; amplify 43; audit 11, 38, 39 |
-| `docs/23` + `docs/24` | 8 `AUDITADO`, 2 `BLOQUEO`, 44 `PENDIENTE` | step 1 closes the two blocked (32, 52); then amplify, in `docs/24`'s order |
+| `docs/23` + `docs/24` | 10 `AUDITADO`, 44 `PENDIENTE` | amplify, in `docs/24`'s order |
 
 ---
 
 ## Step 1 — M6 in a guest
 
-**Estado:** PENDIENTE
+**Estado:** AUDITADO
 
 - **Why:** on the host (kernel 7.3), the i386 open bypassed the trap before `docs/24` point 32 and
   is refused after it. The guest run on 6.8, with the shipped binaries, is the measurement of record.
@@ -46,20 +46,21 @@ closes, so an interrupted session resumes at the first step that is not done.
   ```
 - **Predicted:** native `TRAPPED`, i386 `REFUSED (res -38)`, x32 `REFUSED (res -38)`, and
   `exit 0` for each session.
-- **Then:** the agent records the result in `docs/24` point 32 and the measurement table.
+- **Measured 2026-12-30:** as predicted, on kernel 6.8 with the binaries of `811776f`. The result is in
+  `docs/24` points 32 and 52 and in its measurement table.
 
 ## Step 2 — Close the holes in shipped code: `docs/24` points 31, 32 and 45–49
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 - **Why:** they concern `aisme run --trap-openat`, which exists today, and each is measured (M6, M8).
   Point 31: `io_uring` skips the trap. Point 32: a non-native ABI skips it. Point 45: trap mode
   refuses directory opens, so Python, `ls` and `find` cannot run. Point 47: `creat` and
   `open_by_handle_at` skip it. Point 48: a FIFO holds the supervisor. Point 49: flags such as
   `O_NOFOLLOW` are ignored. Point 46: the README says what the trap does and does not do.
-- **Implemented 2026-12-23, audited 2026-12-30.** Points 31 and 45–50 are `AUDITADO`; 32 waits for step
-  1. The audit found and closed point 53 (`/proc/self`) and wrote point 52's fix, which step 1 proves.
-  The plan is sealed for these points when step 1 passes.
+- **Implemented 2026-12-23, audited and sealed 2026-12-30** (`docs/24`, *Audit seal*). The audit found
+  and closed two more: point 52, a session that never ended before Linux 6.11, and point 53,
+  `/proc/self` naming the supervisor.
 - **Found on the way:** `docs/24` point 50, a red `xtask` test since the fixture was sealed, fixed in
   the same run; point 51, a commit gate that runs no tests, open; and point 54, a process that
   outlives its parent is refused every open, open.

@@ -18,9 +18,8 @@ to read it.
 
 ## In flight
 
-**M6 in a guest** (`docs/25` step 1). On the host the i386 open bypassed the trap and, with `docs/24`
-point 32's filter, is refused. The guest run of 2026-12-23 refused it too, and never ended (point
-52); with that fixed, the run is owed again.
+Nothing. **M6 in a guest** (`docs/25` step 1) gave its three verdicts on kernel 6.8 on 2026-12-30, and
+`docs/24` is sealed for the trap's points. The next step is `docs/25` step 3.
 The rebuilt script embeds a static probe (sha256 `5a98d31ec1573b15`); `build_m6_probe.sh --check`
 says whether the embedded bytes still match `m6_probe.c`.
 

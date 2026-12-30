@@ -219,7 +219,7 @@ why each errno is the one it is.
 
 ## Point 32 — Syscalls of another ABI pass the escalate trap untrapped
 
-**Estado:** BLOQUEO
+**Estado:** AUDITADO
 
 - **Source:**
   - codex's filter adds every rule again with the x32 bit set, because *"x32 shares
@@ -308,8 +308,15 @@ the lesson for any new filter.
 - **Guest, kernel 6.8.0-138, the binaries of `280ba9a`:** native `res=-13`, i386 `res=-38`, x32
   `res=-38`: every ABI refused as predicted. Each session then ran into its 60 s timeout, so
   `aisme run` printed no `ended:` line and the script no verdict. That is point 52.
-- **BLOQUEO:** the acceptance asks for M6's verdicts in a guest. The owner's next run of M6, with point
-  52 in the binaries, gives them: native `TRAPPED`, i386 and x32 `REFUSED (res -38)`.
+- **Accepted 2026-12-30, in a guest,** kernel 6.8.0-138 with `CONFIG_IA32_EMULATION=y` and the x32 ABI
+  not built, with the binaries of `811776f` and the same probe, as predicted:
+  ```
+  M6: native: TRAPPED (asked 1, res -13)
+  M6: i386: REFUSED (res -38: the filter or the kernel refused the ABI)
+  M6: x32: REFUSED (res -38: the filter or the kernel refused the ABI)
+  ```
+  Since that kernel offers i386, its `-38` is the filter's. The x32 one could be either's; the unit
+  test, which reads the filter's own answer, is what covers it.
 
 ## Point 33 — The agent-configuration class has a fourth route: read-only binds over a writable root
 
@@ -853,7 +860,7 @@ mode reproduces read-only opens as the caller asked for them.
 
 ## Point 52 — Before Linux 6.11, a trap-mode session never ends
 
-**Estado:** BLOQUEO
+**Estado:** AUDITADO
 
 - **Emerged 2026-12-23 from M6 in a guest** (kernel 6.8): each program printed its result, and each
   `aisme run` was killed by its timeout. On the host (7.3) the same sessions end.
@@ -883,8 +890,9 @@ The tests' `supervised` helper reaps the same way, so the suite ends on those ke
 - No unit test on a 6.11 or later kernel can show the other half, because the receive returns there.
   M6 in a guest is that test, and says `DID NOT END` when it fails.
 - **Measured on the host:** `sh -c 'exit 7'` and `kill -9 $$` leave 7 and 137.
-- **BLOQUEO:** **acceptance** is M6 in the 6.8 guest printing its three verdicts, with `exit 0` for each
-  session. The owner runs it.
+- **Acceptance** is M6 in the 6.8 guest printing its three verdicts, with `exit 0` for each session.
+  **Measured 2026-12-30**, with the binaries of `811776f`: the three sessions printed `ended:` and
+  `exit 0`, where those of `280ba9a` ran into their timeout.
 
 **5. Documentation.** M6's script and README name `DID NOT END`. CHANGELOG, *Fixed*.
 
@@ -946,7 +954,7 @@ prints its own verdict:
 | M3 | **Measured 2026-12-23**, on the host, parsing only: the policy object under `aya-obj` 0.3.0 and 0.6.0 (`m3_parse/`) | written before the run: fails identically, because `type_size` is unchanged | **both `unexpected BTF type id 45`**; type 45 is a forward-declared key struct. An upgrade does not unblock `F2.WS.04` (point 16) |
 | M4 | The tracepoint offsets on each kernel | the verified constants | **baseline measured**: `cargo xtask vm probe` printed `MATCHES` for all five offsets on 5.4, 5.10 and 6.8 (2026-12-22, `vm/images/*.probe.log`, local). The comparison with a runtime reader waits for point 15's reader |
 | M5 | Boot-and-load of the eBPF object per kernel in an initramfs (point 17) | under 30 s per kernel | measured when point 17 is built, because the measurement is that build; aya's `test-distro` is where it starts |
-| M6 | Three `aisme run --trap-openat --escalate /tmp/m6-` sessions on ubuntu-24.04: a native `openat`, an i386 `open` through `int 0x80`, an x32 `openat` (`m6_compat_syscalls.sh`) | native `TRAPPED`; i386 `BYPASS`, since Ubuntu keeps IA32 emulation; x32 `n/a`, since Ubuntu does not build the x32 ABI | **First guest run, 2026-12-23: no verdict.** The Python harness cannot start under `--trap-openat` (point 45). **Rebuilt with a static probe and run on the host** (kernel 7.3, IA32 emulation on, x32 off; `aisme run` is user space only): native `TRAPPED`, **i386 `BYPASS`**, x32 `n/a`. Point 32 is a live hole; the guest run confirms it on 6.8. **Second guest run, 2026-12-23, kernel 6.8, binaries of `280ba9a`:** native `-13`, i386 and x32 `-38`, all refused, and no session ended (`exit 124`, point 52). A third run, with point 52's fix, is owed |
+| M6 | Three `aisme run --trap-openat --escalate /tmp/m6-` sessions on ubuntu-24.04: a native `openat`, an i386 `open` through `int 0x80`, an x32 `openat` (`m6_compat_syscalls.sh`) | native `TRAPPED`; i386 `BYPASS`, since Ubuntu keeps IA32 emulation; x32 `n/a`, since Ubuntu does not build the x32 ABI | **First guest run, 2026-12-23: no verdict.** The Python harness cannot start under `--trap-openat` (point 45). **Rebuilt with a static probe and run on the host** (kernel 7.3, IA32 emulation on, x32 off; `aisme run` is user space only): native `TRAPPED`, **i386 `BYPASS`**, x32 `n/a`. Point 32 is a live hole; the guest run confirms it on 6.8. **Second guest run, 2026-12-23, kernel 6.8, binaries of `280ba9a`:** native `-13`, i386 and x32 `-38`, all refused, and no session ended (`exit 124`, point 52). **Third guest run, 2026-12-30, same kernel, binaries of `811776f`:** native `TRAPPED (asked 1, res -13)`, i386 and x32 `REFUSED (res -38)`, `exit 0` for the three, as predicted. Points 32 and 52 are closed |
 | M8 | Trap-mode correctness on the host, where `aisme run` needs no BPF: `tools/sensor-study-batch/trap_probe.c` under `--trap-openat --escalate`, one route per run (points 31, 45, 47, 48, 49) | written before the run: `creat` and `uring` open with 0 asked; `nofollow` follows the link; `dir` refused; `fifo` hangs | **Measured 2026-12-23, as predicted:** `creat res=3`, `uring res=4`, both `0 asked`; `nofollow res=3` where outside a session it is `-40`; `dir res=-13`; `fifo` `exit 124` after the timeout. After the fix: `creat`, `uring` and `fifo` refused, `nofollow -40`, `dir` a descriptor. **Scripted 2026-12-30** as `m8_trap_host.sh`, with a `self` route (point 53): `M8: PASS`; the binaries of `280ba9a` fail on `self` alone |
 | M7 | A session's `socket(AF_VSOCK, …)` on a WSL2 guest (point 34) | succeeds, since no AISME hook names vsock | measured with `F3.EN.10`, which does not exist yet; until then point 34 is a design requirement |
 
@@ -1067,3 +1075,30 @@ verifies updates with minisign (point 20); tetragon enforces inline by return ov
     needs `CONFIG_USELIB`; the matrix's configurations were not read.
 17. That the filter builds and behaves the same on aarch64. Its lists and `open_request` are written
     for it, and no aarch64 build was made.
+
+---
+
+## Audit seal (challenge-revision), 2026-12-30
+
+- **State:** sealed and audited.
+- **Scope:** points 31, 32, 45, 46, 47, 48, 49, 50, 52 and 53, implemented in `280ba9a` and `811776f`.
+  Every other point of `docs/23` and `docs/24` is `PENDIENTE` and outside this seal; 51 and 54 came
+  out of this work and are open.
+- **Files audited:** `crates/aisme-linux/src/seccomp.rs`, `crates/aisme-cli/src/run.rs`,
+  `xtask/src/seal.rs`, `README.md`, `tools/sensor-study-batch/`.
+- **Symbols and their callers,** in `crates/aisme-linux/src/seccomp.rs` unless named:
+  - `filter_program`, with `TRAPPED` and `REFUSED_EPERM` -> the filter's installation;
+  - `next_held` -> the supervisor's loop, and `recv_errno` -> `next_held` and `recv`;
+  - `open_request`, `locate_for_target` (with `thread_group`), `refused_by_type` and `open_located`
+    -> the supervisor's loop, in that order;
+  - `serve_notifications` -> `aisme-cli`'s `platform::serve_notifications` -> `run.rs`, which reaps
+    the command on its own thread.
+- **Technical verification:** `cargo test --workspace` 453 passed, 0 failed; clippy 0 warnings; `cargo
+  fmt`, `verify-docs`, `verify-layering` and `secret-scan` pass; M8 on the host `PASS`; M6 in a 6.8
+  guest as predicted.
+- **Constraints a later change keeps:**
+  - a syscall that opens a path is trapped or refused, and so is any foreign ABI;
+  - a flag outside `REPRODUCED` is refused, never ignored;
+  - the file's type is judged before the policy is asked, and no reopen can block the supervisor;
+  - a path that means its reader is resolved for the calling process;
+  - the supervisor polls before it receives, and the command is reaped while it supervises.

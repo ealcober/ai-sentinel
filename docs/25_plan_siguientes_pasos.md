@@ -5,6 +5,8 @@ starts from one list. It decides nothing new: each step names the plan that hold
 command or skill that runs it, and who runs it. Each step carries an `Estado:` line, updated when it
 closes, so an interrupted session resumes at the first step that is not done.
 
+**Steps 1 to 3 are audited. The open ones continue in `docs/29`,** which holds the current order.
+
 ## Where things stand
 
 - **`F0.ASSET.02` is sealed**, version 1.3.0 (`tests/fixtures/reference-trace/`), with remedy (A) of
@@ -90,11 +92,11 @@ closes, so an interrupted session resumes at the first step that is not done.
 - **Measured in a guest,** ubuntu-24.04: the attribution scenario prints `attribution: PASS` with
   `unconfirmed: 34`, and point 36's canary prints `attribution: FAIL - 289 dropped`.
 - **Also:** amplify `docs/22` points 43, the three calls with no end, and 45, the hook a failed `start`
-  leaves installed.
+  leaves installed (`docs/29` steps 1 and 2).
 
 ## Step 4 — The ADR for `docs/23` point 12
 
-**Estado:** PENDIENTE
+**Estado:** PENDIENTE, continues in `docs/29` step 5
 
 - **Why:** M2 shows L2 can deny in the kernel without a reboot, which changes the tier model of plan
   §2.2.1 and qualifies `H-16`.
@@ -104,7 +106,7 @@ closes, so an interrupted session resumes at the first step that is not done.
 
 ## Step 5 — Amplify the rest of `docs/23` and `docs/24`
 
-**Estado:** PENDIENTE
+**Estado:** PENDIENTE, continues in `docs/29` step 6
 
 - **Order:** as `docs/24`'s *Order and measurements* gives it, after steps 2 and 4: blind spots and
   loss; identity, with its ADR; enforcement and trust; surfaces and the GUI. Points 28–30 travel with
@@ -115,7 +117,7 @@ closes, so an interrupted session resumes at the first step that is not done.
 
 ## Step 6 — Revisions to the seal, then GATE F2
 
-**Estado:** PENDIENTE
+**Estado:** PENDIENTE, continues in `docs/29` steps 2 and 4
 
 - **What:** `/challenge-revision` of each plan until its seal (`docs/22` first), then GATE F2's own
   run, whose output goes into STATE verbatim.

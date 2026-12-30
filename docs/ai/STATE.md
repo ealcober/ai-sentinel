@@ -371,8 +371,8 @@ or a new session in this distribution opened from Windows. A third option, the o
 
 ## Open, not blocking
 
-**The order of work across the open plans is [`docs/25`](../25_plan_siguientes_pasos.md)** (2026-12-23),
-with the session's handoff in `docs/ai/handoff/06_reference-sensor-study.md`.
+**The order of work across the open plans is [`docs/29`](../29_plan_pendientes_y_siguientes_pasos.md)** (2026-12-30),
+which continues `docs/25`, with the handoff in `docs/ai/handoff/06_reference-sensor-study.md`.
 
 **`docs/23` and `docs/24` study fourteen open projects against this plan (2026-12-23).** 55 points,
 none in F2's scope except the trap's own fixes: points 31, 32, 45–50, 52 and 53 are implemented, the rest

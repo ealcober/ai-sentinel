@@ -1,7 +1,7 @@
 # Handoff — the open-sensor study and its measurement batch
 
 **Written 2026-12-23.** For whoever picks this up next, human or model. The order of work is
-[`docs/25`](../../25_plan_siguientes_pasos.md); this note is what the session left in flight and how
+[`docs/29`](../../29_plan_pendientes_y_siguientes_pasos.md), which continues `docs/25`; this note is what the session left in flight and how
 to read it.
 
 ## What the session did
@@ -21,7 +21,7 @@ to read it.
 Nothing. **M6 in a guest** (`docs/25` step 1) gave its three verdicts on kernel 6.8 on 2026-12-30, and
 `docs/24` is sealed for the trap's points. `docs/26`, `docs/27` and `docs/28` are
 audited and sealed. `docs/25` step 3 is audited, with its two guest runs, and
-`docs/22` waits for points 43 and 45 to be sealed.
+`docs/22` waits for points 43 and 45 to be sealed (`docs/29` steps 1 and 2). `docs/20` is sealed.
 The rebuilt script embeds a static probe (sha256 `5a98d31ec1573b15`); `build_m6_probe.sh --check`
 says whether the embedded bytes still match `m6_probe.c`.
 

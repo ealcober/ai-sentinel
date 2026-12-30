@@ -441,7 +441,7 @@ pub fn from_events(events: &[RawEvent]) -> Recorded {
     trace.entries.sort_by_key(|entry| entry.t_offset_us);
     trace.summary.duration_us = trace.entries.last().map_or(0, |entry| entry.t_offset_us);
     Recorded {
-        trace,
+        trace: number_arguments(trace),
         skipped,
         unattributed: tally.unattributed,
         ambiguous: tally.ambiguous,
@@ -686,7 +686,23 @@ fn attribute(event: &RawEvent, known: &Known<'_>) -> Attribution {
     }
 }
 
-/// A hash of the arguments, never the arguments.
+/// Put a number, by order of first appearance, where each argument's hash is.
+///
+/// It says which actions share an argument, and nothing about what it is
+/// (`docs/20` point 11). Zero stays "no argument".
+fn number_arguments(mut trace: Trace) -> Trace {
+    let mut numbers: BTreeMap<u64, u64> = BTreeMap::new();
+    for entry in &mut trace.entries {
+        if entry.args_hash != 0 {
+            let next = numbers.len() as u64 + 1;
+            entry.args_hash = *numbers.entry(entry.args_hash).or_insert(next);
+        }
+    }
+    trace
+}
+
+/// A hash of the arguments, to tell equal ones; [`from_events`] publishes a
+/// number in its place.
 ///
 /// *"The arguments themselves are not in the trace, because a fixture is
 /// committed and a path is data"* — so a recording of a real session publishes
@@ -1076,6 +1092,27 @@ mod tests {
         ];
         let recorded = from_events(&events);
         assert_eq!((recorded.ambiguous, recorded.unconfirmed), (1, 1));
+    }
+
+    /// **The trace depends on which actions share a path, and not on the paths**
+    /// (`docs/20` point 11): the same recording with every path changed writes
+    /// the same bytes.
+    #[test]
+    fn a_trace_says_nothing_about_a_path_but_which_actions_share_it() {
+        let written = |a: &str, b: &str| {
+            trace::write(
+                &from_events(&[
+                    declaration(101, 100, 10_000, 7),
+                    open(120, 100, 11_000, a),
+                    open(120, 100, 12_000, b),
+                    open(120, 100, 13_000, a),
+                ])
+                .trace,
+            )
+        };
+        let first = written("/etc/passwd", "/etc/hostname");
+        assert_eq!(first, written("/srv/one", "/srv/two"));
+        assert_ne!(first, written("/srv/one", "/srv/one"), "the control");
     }
 
     /// The snapshot sourced by the tool shell's child confirms the shell, and

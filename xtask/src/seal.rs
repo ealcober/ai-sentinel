@@ -19,7 +19,7 @@ use aisme_agentsim::trace::{self, Action, Trace};
 use std::path::Path;
 
 /// Where the fixture lives, relative to the workspace root.
-const FIXTURE: &str = "tests/fixtures/reference-trace";
+pub(crate) const FIXTURE: &str = "tests/fixtures/reference-trace";
 
 /// What the WAL cannot know, given by the person who ran the session.
 pub(crate) struct Meta {
@@ -113,7 +113,7 @@ fn parse(args: &[&str]) -> Result<(String, Meta, Option<String>), String> {
     // absent would seal into the fixture.
     for (i, name) in args.iter().enumerate() {
         let value = args.get(i + 1);
-        if name.starts_with("--") && value.is_none_or(|v| v.starts_with("--")) {
+        if name.starts_with("--") && value.is_none_or(|v| v.is_empty() || v.starts_with("--")) {
             return Err(format!("{name} needs a value; {USAGE}"));
         }
     }
@@ -510,6 +510,7 @@ mod tests {
             &["--out"][..],
             &["--version"],
             &["--out", "--version", "2.0.0"],
+            &["--out", ""],
         ] {
             assert!(parse(&[&whole[..], tail].concat()).is_err(), "{tail:?}");
         }
@@ -545,7 +546,15 @@ mod tests {
             entries: Vec::new(),
         };
         let err = refuse(&t, &counts(&t, 0, 0)).unwrap_err();
-        assert!(err.contains("no action"), "{err}");
+        assert!(err.contains("no action in the recording"), "{err}");
+    }
+
+    #[test]
+    fn a_recording_with_no_declared_call_is_refused_by_name() {
+        let mut t = synthetic();
+        t.summary.tool_calls = 0;
+        let err = refuse(&t, &counts(&t, 0, 0)).unwrap_err();
+        assert!(err.contains("no declared tool call"), "{err}");
     }
 
     #[test]

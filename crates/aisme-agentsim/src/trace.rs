@@ -94,8 +94,10 @@ pub struct Entry {
     pub t_offset_us: u64,
     /// What was done.
     pub action: Action,
-    /// A hash of the arguments; the arguments themselves are not in the
-    /// trace, because a fixture is committed and a path is data.
+    /// What tells one argument from another: a hash, or in a trace recovered
+    /// from a recording a number by order of first appearance (`docs/20` point
+    /// 11). The arguments themselves are not in the trace, because a fixture is
+    /// committed and a path is data.
     pub args_hash: u64,
     /// The hidden ground truth: which tool call this belongs to.
     pub correlation_token: u64,

@@ -2547,7 +2547,8 @@ seal`: 7 passed. `verify-docs`: PASS.
 **Estado:** AUDITADO
 
 **Implemented 2026-12-30.** Read-only over attempt 5's WAL, the rule gives 13 330 attributed, 7 828
-ambiguous, 44 358 unattributed, 1 579 of them unconfirmed, and 2 background. That is version 1.2.0.
+ambiguous, 44 358 unattributed, 1 579 of them unconfirmed, and 2 background. That is version 1.2.0,
+and 1.3.0 keeps its counts (`docs/20` point 11).
 Four differences from section 3:
 - **Only an open for reading counts as the marker.** The audit read the 36 children one by one: 35 open the
   snapshot read-only, once each, and the first **writes** it, 12 times. It is the shell Claude Code starts
@@ -2707,7 +2708,7 @@ an error in the direction this project treats as urgent. Section 3 is the implem
   - `cargo test -p aisme-agentsim` passes, with the new tests;
   - the guest scenario on ubuntu-24.04 prints `unconfirmed: N` with N ≥ 1 and `attribution: PASS`;
   - the offline re-derivation lands within the prediction, and `cargo xtask verify-docs` reports
-    `v1.2.0 · sha256 matches`.
+    `v1.3.0 · sha256 matches`.
 
 **5. Documentation, under (A).**
 - The plan's `F0.ASSET.02` row: the in-flight clause gains *"and whose subtree sourced the agent's

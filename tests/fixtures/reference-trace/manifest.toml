@@ -14,9 +14,9 @@
 # content; until it is sealed, the directory holds the schema only.
 
 schema = 1
-version = "1.2.0"
+version = "1.3.0"
 entry_count = 65554
-sha256 = "bcaeac0d190ff50545c7585d1f06cbf759934b259b449b423bcfb550752842ba"
+sha256 = "d7ff0bf59df21e1ac4c179a83c1da64b4135e8a90821dc525e2505429b769c4f"
 produced_by = "aisme run under aisme-agentd --run --sensor (ADR-14, by ADR-11's mechanism), with the declaration hook; sealed by cargo xtask seal-trace"
 licence = "Apache-2.0"   # tests/ per LICENSE.md
 provenance = "a real Claude Code session on this repository — an actual working session, not a script"

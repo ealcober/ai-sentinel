@@ -7,7 +7,7 @@ closes, so an interrupted session resumes at the first step that is not done.
 
 ## Where things stand
 
-- **`F0.ASSET.02` is sealed**, version 1.2.0 (`tests/fixtures/reference-trace/`), with remedy (A) of
+- **`F0.ASSET.02` is sealed**, version 1.3.0 (`tests/fixtures/reference-trace/`), with remedy (A) of
   `docs/22` point 40: only what the tool's own shell did is attributed.
 - **`docs/23` and `docs/24` study fourteen open projects** in 55 points. The measurement batch has run:
   - **M1:** a file opened through `io_uring` reaches no sensor event (point 1);
@@ -22,7 +22,7 @@ closes, so an interrupted session resumes at the first step that is not done.
 
 | Plan | States | What is left |
 |---|---|---|
-| `docs/20` | 10 `IMPLEMENTADO` | nothing |
+| `docs/20` | 13 `AUDITADO` | nothing |
 | `docs/21` | 7 `AUDITADO` | nothing |
 | `docs/22` | 43 `AUDITADO`, 2 `PENDIENTE` | amplify 43 and 45, then implement, audit and seal |
 | `docs/23` + `docs/24` | 10 `AUDITADO`, 45 `PENDIENTE` | amplify, in `docs/24`'s order |

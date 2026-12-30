@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# docs/20 measurement batch M2 + M3, on the owner's host, under ADR-10's amendment.
+# docs/20 measurement batch M2 + M3, on the owner's host, under ADR-10's amendment. That ADR has
+# expired: M3 refuses once the reference trace is sealed, and M2 remains.
 # Run as the USER (not with sudo): it asks for sudo once and uses it for exactly
 # three things — reading two tracefs format files, and starting aisme-agentd via
 # setpriv, which drops back to this user's uid keeping only ambient capabilities.
@@ -19,6 +20,15 @@ OUT="${TMPDIR:-/tmp}/aisme-m-batch/m-batch.out"
 mkdir -p "$(dirname "$OUT")"
 B="$REPO/target/debug"
 exec > >(tee "$OUT") 2>&1
+
+# M3 loads the sensor on this host, and the exception to I-12 that allowed it is
+# spent once the reference trace is sealed (docs/20 point 13). An unreadable count
+# is not a zero. M2 reads two files and stays available.
+SEALED=$(sed -n 's/^entry_count = \([0-9]*\).*/\1/p' "$REPO/tests/fixtures/reference-trace/manifest.toml")
+if [ "$SEALED" != 0 ]; then
+  echo "M3 will not run: the reference trace is sealed (or its entry_count cannot be read) and ADR-14 is spent; a further host sensor load needs a new ADR (I-12)."
+  [ "${SKIP_M2:-0}" != 1 ] && [ "${ONLY_M3B:-0}" != 1 ] || exit 1
+fi
 
 sudo -v || { echo "sudo refused; nothing measured"; exit 1; }
 echo "kernel: $(uname -r)"
@@ -65,6 +75,7 @@ run_m3 () {  # $1 = label, $2 = capability list
   return 0
 }
 
+if [ "$SEALED" != 0 ]; then echo "=== M3: not run, see above"; exit 0; fi
 if [ "${ONLY_M3B:-0}" = 1 ]; then run_m3 "M3b" "+bpf,+perfmon,+dac_read_search"; else run_m3 "M3a" "+bpf,+perfmon" || run_m3 "M3b" "+bpf,+perfmon,+dac_read_search"; fi
 
 echo "=== left running (must be empty):"

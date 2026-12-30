@@ -2,10 +2,11 @@
 
 The measurement batch that established, on the owner's host, what the reference recording needs
 before it may load the sensor (`docs/20` points 3 and 4; M2 and M3 there). It is kept as the record
-of exactly what was run, and to rerun on a new kernel.
+of exactly what was run, and to rerun M2 on a new kernel.
 
-**It loads a BPF program on the host**, which only ADR-10's amendment, ADR-11 and ADR-14 permit, and only
-for the reference recording. It is not a test and no gate runs it.
+**M3 loads a BPF program on the host**, which only ADR-10's amendment, ADR-11 and ADR-14 permit, and only
+for the reference recording. Those ADRs are expired or spent, so M3 refuses once the reference trace is
+sealed (`docs/20` point 13); a further load needs a new ADR (`I-12`). It is not a test and no gate runs it.
 
 ## What it measures
 
@@ -18,7 +19,7 @@ for the reference recording. It is not a test and no gate runs it.
 ## Run it
 
 ```bash
-tools/sensor-preconditions/m-batch.sh            # all of it; asks for sudo once
+tools/sensor-preconditions/m-batch.sh            # M2, and M3 while no trace is sealed; asks for sudo once
 SKIP_M2=1 tools/sensor-preconditions/m-batch.sh  # skip the format files
 ONLY_M3B=1 tools/sensor-preconditions/m-batch.sh # only the capability set that works
 ```

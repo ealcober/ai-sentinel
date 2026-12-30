@@ -11,6 +11,7 @@
 //! what makes it independent of directory order; the NUL is what stops
 //! `ab/c` and `a/bc` from hashing alike.
 
+use aisme_agentsim::trace::{self, Action};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
@@ -40,8 +41,9 @@ pub(crate) struct Manifest {
     pub(crate) declared_hash: String,
     pub(crate) missing_fields: Vec<String>,
     /// Provenance fields present but still empty in a manifest that claims
-    /// entries. Absent fields are `missing_fields`; these are present and say
-    /// nothing, which reads as a value unless something looks (general rule 9).
+    /// entries: they say nothing, which reads as a value unless something looks
+    /// (general rule 9). Absent ones are `missing_fields` when every manifest
+    /// needs them, and [`trace_disagreements`]'s when only a trace does.
     pub(crate) unfilled: Vec<String>,
 }
 
@@ -129,6 +131,52 @@ fn collect(root: &Path, dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<(
     Ok(())
 }
 
+/// What a sealed trace's manifest says that its `trace.txt` does not
+/// (`docs/20` point 12).
+///
+/// The hash covers the trace and not the manifest, so the counts the correlation
+/// gate reads are recomputed here. The trace marks an ambiguous action and an
+/// unattributed one the same way, so those two are checked as a sum.
+fn trace_disagreements(dir: &str) -> Result<Vec<String>, String> {
+    let read = |name: &str| {
+        let path = Path::new(dir).join(name);
+        std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))
+    };
+    let doc: toml::Value = read("manifest.toml")?
+        .parse()
+        .map_err(|e| format!("{dir}: does not parse: {e}"))?;
+    let number = |key: &str| doc.get(key).and_then(toml::Value::as_integer);
+    if number("entry_count") == Some(0) {
+        return Ok(Vec::new());
+    }
+    let mut wrong: Vec<String> = ["agent", "model", "repository_commit", "wallclock_seconds"]
+        .iter()
+        .filter(|key| doc.get(**key).is_none())
+        .map(|key| format!("{dir}: the manifest has no {key}"))
+        .collect();
+    let trace = trace::parse(&read("trace.txt")?).map_err(|e| format!("{dir}: {e:?}"))?;
+    let actions = trace
+        .entries
+        .iter()
+        .filter(|e| e.action != Action::ToolCall);
+    let (with, without): (Vec<_>, Vec<_>) = actions.partition(|e| e.correlation_token != 0);
+    let unexplained = number("ambiguous")
+        .zip(number("unattributed"))
+        .map(|(a, u)| a.saturating_add(u));
+    for (what, says, holds) in [
+        ("entry_count", number("entry_count"), trace.entries.len()),
+        ("attributed", number("attributed"), with.len()),
+        ("ambiguous + unattributed", unexplained, without.len()),
+    ] {
+        if says != i64::try_from(holds).ok() {
+            wrong.push(format!(
+                "{dir}: {what} is {says:?}, and the trace holds {holds}"
+            ));
+        }
+    }
+    Ok(wrong)
+}
+
 /// One line per asset, and a failure for each manifest that lies about its content.
 ///
 /// Returns the failures; an empty vector means every declared hash matches.
@@ -168,12 +216,16 @@ pub(crate) fn check() -> Vec<String> {
             }
         }
     }
+    match trace_disagreements(crate::seal::FIXTURE) {
+        Ok(wrong) => failures.extend(wrong),
+        Err(e) => failures.push(e),
+    }
     failures
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{check, content_hash, read, ASSET_DIRS};
+    use super::{check, content_hash, read, trace_disagreements, ASSET_DIRS};
 
     fn at_root() {
         std::env::set_current_dir(crate::workspace_root()).unwrap();
@@ -226,6 +278,48 @@ mod tests {
             "adding a scenario did not change the corpus hash"
         );
         assert_eq!(restored, before, "removing it did not restore the hash");
+    }
+
+    /// The hash does not cover the manifest, so each of its claims about the
+    /// trace is changed or removed here, and each must be named (`docs/20`
+    /// point 12).
+    #[test]
+    fn a_manifest_that_disagrees_with_its_trace_is_named() {
+        let fixture = crate::workspace_root().join(crate::seal::FIXTURE);
+        let dir = std::env::temp_dir().join(format!("aisme-disagree-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(fixture.join("trace.txt"), dir.join("trace.txt")).unwrap();
+        let sealed = std::fs::read_to_string(fixture.join("manifest.toml")).unwrap();
+        let wrong = |manifest: &str| {
+            std::fs::write(dir.join("manifest.toml"), manifest).unwrap();
+            trace_disagreements(&dir.to_string_lossy()).unwrap()
+        };
+        assert!(wrong(&sealed).is_empty(), "the control");
+        for key in [
+            "agent",
+            "model",
+            "repository_commit",
+            "wallclock_seconds",
+            "entry_count",
+            "attributed",
+            "ambiguous",
+            "unattributed",
+        ] {
+            let without: Vec<&str> = sealed
+                .lines()
+                .filter(|line| !line.starts_with(&format!("{key} =")))
+                .collect();
+            let without = without.join("\n");
+            assert_eq!(wrong(&without).len(), 1, "no {key}");
+            if !["agent", "model", "repository_commit", "wallclock_seconds"].contains(&key) {
+                assert_eq!(
+                    wrong(&format!("{without}\n{key} = 7")).len(),
+                    1,
+                    "{key} = 7"
+                );
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

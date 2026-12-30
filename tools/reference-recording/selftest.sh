@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# What rec.sh's `start` refuses, checked without recording anything (docs/22 points 37 and 41).
+# What rec.sh's `start` refuses, checked without recording anything (docs/22 points 37 and 41), and that
+# the other script that loads the sensor on a host refuses too (docs/20 point 13).
 #
 #   bash tools/reference-recording/selftest.sh
 #
@@ -52,6 +53,11 @@ touch "$REC/daemon-up"
 OUT=$(SENSOR=0 bash "$HERE/rec.sh" start 2>&1); RC=$?
 check "a start after a crash points to stop" \
   '[ $RC = 1 ]' 'says "rec.sh stop"' '! says "mv "' unhooked
+
+# The files of M2 are root's, so a run that gets as far as the fake sudo ends there.
+OUT=$(ONLY_M3B=1 TMPDIR="$T" bash "$REPO/tools/sensor-preconditions/m-batch.sh" 2>&1); RC=$?
+check "the preconditions batch refuses the sensor before sudo" \
+  '[ $RC = 1 ]' 'says ADR-14' '! says "SUDO REACHED"'
 
 [ $FAILED = 0 ] && echo "selftest: PASS" || echo "selftest: FAIL"
 exit $FAILED

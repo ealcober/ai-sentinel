@@ -37,7 +37,8 @@ bash tools/reference-recording/selftest.sh
 It runs `rec.sh` against a scratch `REC`, `HOME` and `SETTINGS`, with a fake `sudo` that only says it
 was reached. It needs no privilege and loads no BPF. It checks that `start` refuses the sensor on a
 sealed fixture before `sudo`, that a second `start` refuses without the command that moves the WAL and
-`stop` restores the settings, and that `start` after a crash points to `stop`. Exit codes: 0 pass,
+`stop` restores the settings, that `start` after a crash points to `stop`, and that
+`tools/sensor-preconditions/` refuses the sensor too. Exit codes: 0 pass,
 1 fail.
 
 ## Where things go

@@ -722,13 +722,121 @@ fn home_of(uid: u32) -> Option<String> {
     dir.to_str().ok().map(ToOwned::to_owned)
 }
 
+/// A literal path as the kernel would name it, or `None` when it is already
+/// written that way.
+///
+/// **An open is judged by its canonical path, and the operator wrote the rule
+/// by whatever name they use** (`docs/26` point 2). Measured 2026-12-30: with a
+/// project reached through a symbolic link, a `deny` under `${workspace}`
+/// matched nothing, and nothing said so.
+///
+/// The longest ancestor that exists is resolved and the rest is put back as it
+/// was: a rule may name a file that is not there yet, and an `--escalate` prefix
+/// may end in the middle of a name.
+fn resolved_path(spelled: &str) -> Option<String> {
+    let trimmed = spelled.trim_end_matches('/');
+    if !trimmed.starts_with('/') {
+        return None;
+    }
+    let parents = trimmed.rmatch_indices('/').map(|(at, _)| &trimmed[..at]);
+    for ancestor in std::iter::once(trimmed).chain(parents) {
+        // The last ancestor is `""`, which is the root.
+        let asked = if ancestor.is_empty() { "/" } else { ancestor };
+        match std::fs::canonicalize(asked) {
+            Ok(real) => {
+                let Some(real) = real.to_str() else {
+                    eprintln!("policy: {asked} leads to a name that is not UTF-8; not followed");
+                    return None;
+                };
+                let joined = format!(
+                    "{}{}",
+                    real.trim_end_matches('/'),
+                    &spelled[ancestor.len()..]
+                );
+                let joined = if joined.is_empty() {
+                    "/".to_owned()
+                } else {
+                    joined
+                };
+                return (joined != spelled).then_some(joined);
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) => {}
+            // The rule keeps the spelling, and the operator is told: a link
+            // behind a directory nobody could read is not a link that is absent.
+            Err(e) => eprintln!("policy: {asked}: {e}; a symbolic link in it is not followed"),
+        }
+    }
+    None
+}
+
+/// [`resolved_path`] for a glob: the literal part before the first wildcard is
+/// resolved and the pattern after it is kept.
+fn resolved_pattern(glob: &str) -> Option<String> {
+    let Some(wild) = glob.find(GLOB_CHARS) else {
+        return literal_in_a_glob(resolved_path(glob)?);
+    };
+    let head = glob[..wild].rfind('/')?;
+    let resolved = literal_in_a_glob(resolved_path(&glob[..head])?)?;
+    Some(format!("{resolved}{}", &glob[head..]))
+}
+
+/// What the policy's globs give a meaning to.
+const GLOB_CHARS: [char; 3] = ['*', '?', '['];
+
+/// `path`, unless reading it as a glob would change what it names. The grammar
+/// has no escape, so such a target cannot be written in a pattern.
+fn literal_in_a_glob(path: String) -> Option<String> {
+    if path.contains(GLOB_CHARS) {
+        eprintln!("policy: {path} holds a wildcard character, so no pattern can name it");
+        return None;
+    }
+    Some(path)
+}
+
+/// Make each `deny` and `escalate` rule cover what its own path points to
+/// (`docs/26` point 3).
+///
+/// `~/.aws` kept elsewhere and linked is ordinary, and a rule on it matched no
+/// open by either name. The target is **added**: the rule keeps what it says.
+///
+/// **One direction only.** An `allow` rule and any `except` stay as written,
+/// because widening either permits more, and a link the agent left in its own
+/// workspace could then choose what it permits.
+fn cover_link_targets(policy: &mut aisme_core::policy::CompiledPolicy) {
+    use aisme_core::policy::Term;
+    use aisme_ebpf_common::Verdict;
+
+    for rule in &mut policy.rules {
+        if !matches!(rule.verdict, Verdict::Deny | Verdict::Escalate) {
+            continue;
+        }
+        for term in &mut rule.predicate.terms {
+            let (values, resolve): (_, fn(&str) -> Option<String>) = match term {
+                Term::PathUnder(values) => (values, resolved_path),
+                Term::PathGlob(values) => (values, resolved_pattern),
+                _ => continue,
+            };
+            let targets: Vec<String> = values.iter().filter_map(|v| resolve(v)).collect();
+            values.extend(targets);
+            // The canonical order `compile` promises (`PL-03`).
+            values.sort();
+            values.dedup();
+        }
+    }
+}
+
 /// Compile the operator's policy for one session, with that session's own
 /// bindings.
 ///
 /// Both bindings come from facts the **system** supplies: `${home}` from the
 /// peer's uid, and `${workspace}` from the scope the person who typed
 /// `aisme run --scope` chose — the same trust position `--scope` already has,
-/// where widening it is the operator's act and never the agent's.
+/// where widening it is the operator's act and never the agent's. Both are bound
+/// with their symbolic links resolved, because that is how an open is named.
 ///
 /// A failure refuses **this session**, not the daemon: the other sessions
 /// running under it are governed by a policy that compiled, and taking them
@@ -740,20 +848,30 @@ fn compile_for_session(
 ) -> Result<aisme_core::policy::CompiledPolicy, String> {
     use aisme_core::policy::{compile, Bindings};
 
+    // A binding goes into globs as well as into plain paths, so a target that
+    // would read as a pattern keeps the spelling; `cover_link_targets` still
+    // resolves it where the rule is a plain path.
+    let real = |spelled: &str| {
+        resolved_path(spelled)
+            .and_then(literal_in_a_glob)
+            .unwrap_or_else(|| spelled.to_owned())
+    };
     let mut bindings = Bindings::new();
     if let Some(scope) = scope {
-        bindings = bindings.with("workspace", scope);
+        bindings = bindings.with("workspace", &real(scope));
     }
     if let Some(home) = home_of(uid) {
-        bindings = bindings.with("home", &home);
+        bindings = bindings.with("home", &real(&home));
     }
-    compile(&source.policy, &bindings).map_err(|errors| {
+    let mut compiled = compile(&source.policy, &bindings).map_err(|errors| {
         errors
             .iter()
             .map(|e| format!("{}: {e}", source.path))
             .collect::<Vec<String>>()
             .join("; ")
-    })
+    })?;
+    cover_link_targets(&mut compiled);
+    Ok(compiled)
 }
 
 fn register_session(
@@ -830,12 +948,14 @@ fn register_session(
             .map(ToOwned::to_owned),
         // An empty list is a session that escalates nothing, which is a real
         // state and the default: every open it makes is answered with a
-        // validated descriptor and nobody is asked.
+        // validated descriptor and nobody is asked. Each prefix is kept as it
+        // was typed and joined by what it resolves to: adding only asks more.
         escalate: match request.params.get("escalate") {
             Some(Value::Array(items)) => items
                 .iter()
                 .filter_map(Value::as_str)
-                .map(ToOwned::to_owned)
+                .flat_map(|prefix| [Some(prefix.to_owned()), resolved_path(prefix)])
+                .flatten()
                 .collect(),
             _ => Vec::new(),
         },
@@ -2083,6 +2203,109 @@ mod tests {
         assert!(
             accepted.get("result").is_some(),
             "a later registration was refused too: {accepted:?}"
+        );
+    }
+
+    /// A directory with `real/secret`, and `link` pointing at `real`.
+    fn linked(tag: &str) -> (std::path::PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!("aisme-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("real/secret")).unwrap();
+        // The scratch directory may itself be reached through a link.
+        let dir = std::fs::canonicalize(dir).unwrap();
+        std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
+        let text = dir.to_str().unwrap().to_owned();
+        (dir, text)
+    }
+
+    /// A path is resolved as far as it exists, and the rest is kept
+    /// (`docs/26` point 2).
+    #[test]
+    fn a_spelling_is_resolved_and_what_it_means_is_kept() {
+        let (dir, d) = linked("spelling");
+        std::fs::create_dir(dir.join("odd[1]")).unwrap();
+        std::os::unix::fs::symlink(dir.join("odd[1]"), dir.join("odd")).unwrap();
+        std::os::unix::fs::symlink("/", dir.join("root")).unwrap();
+
+        let path = |p: &str| resolved_path(&format!("{d}/{p}"));
+        let at = |p: &str| Some(format!("{d}/{p}"));
+        assert_eq!(path("link"), at("real"), "a link at the end");
+        assert_eq!(path("link/"), at("real/"), "its slash is kept");
+        assert_eq!(
+            path("link/secret/f"),
+            at("real/secret/f"),
+            "a link in the middle"
+        );
+        assert_eq!(
+            path("link/esc-"),
+            at("real/esc-"),
+            "a prefix that ends mid-name"
+        );
+        assert_eq!(path("real/secret"), None, "no link, nothing to add");
+        assert_eq!(
+            path("odd/f"),
+            at("odd[1]/f"),
+            "a plain path has no wildcards"
+        );
+        assert_eq!(path("root"), Some("/".to_owned()), "a link to the root");
+        assert_eq!(resolved_path("/"), None);
+        assert_eq!(resolved_path("relative/link"), None);
+
+        let glob = |p: &str| resolved_pattern(&format!("{d}/{p}"));
+        assert_eq!(glob("link/**"), at("real/**"));
+        assert_eq!(glob("link/s*/f"), at("real/s*/f"));
+        assert_eq!(glob("link"), at("real"), "a glob with no wildcard");
+        assert_eq!(glob("odd/**"), None, "`[1]` would be read as a class");
+        assert_eq!(resolved_pattern("**/.env"), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// *"Everything but my project"* still excepts a project reached through a
+    /// link (`docs/26` point 2). An `except` is not widened, so only the binding
+    /// can make this hold: without it the session is refused its own files.
+    #[test]
+    fn a_linked_workspace_is_still_the_exception_it_was_written_as() {
+        let (dir, d) = linked("except");
+        let source = parsed(&format!(
+            "[[rule]]\nid = \"d\"\ngroup = \"FILES_OUTSIDE_WORKSPACE\"\nmatch = {{ path_under = \"{d}\" }}\nexcept = {{ path_under = \"${{workspace}}\" }}\nverdict = \"deny\"\n"
+        ));
+        let supervision = Supervision::new(Some(std::sync::Arc::new(source)));
+        register_with(&supervision, 1, &format!(r#","scope":"{d}/link""#));
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(
+            verdict_for(&supervision, 1, &format!("{d}/real/f")),
+            Some(0)
+        );
+        assert_eq!(verdict_for(&supervision, 1, &format!("{d}/other")), Some(3));
+    }
+
+    /// A `deny` on a link covers its target; an `allow` and an `except` are
+    /// not widened, because that permits more (`docs/26` point 3).
+    #[test]
+    fn an_allow_rule_and_an_except_are_not_widened() {
+        use aisme_core::policy::Term;
+        let (dir, d) = linked("widen");
+        let source = parsed(&format!(
+            "[[rule]]\nid = \"a\"\ngroup = \"CREDENTIALS\"\nmatch = {{ path_under = \"{d}/link\" }}\nverdict = \"allow\"\n\n\
+             [[rule]]\nid = \"d\"\ngroup = \"CREDENTIALS\"\nmatch = {{ path_glob = \"{d}/link/**\" }}\nexcept = {{ path_under = \"{d}/link/secret\" }}\nverdict = \"deny\"\n"
+        ));
+        let compiled = compile_for_session(&source, Some("/tmp"), user().uid).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        let (allow, deny) = (&compiled.rules[0], &compiled.rules[1]);
+        assert_eq!(
+            allow.predicate.terms,
+            [Term::PathUnder(vec![format!("{d}/link")])]
+        );
+        assert_eq!(
+            deny.predicate.terms,
+            [Term::PathGlob(vec![
+                format!("{d}/link/**"),
+                format!("{d}/real/**")
+            ])]
+        );
+        assert_eq!(
+            deny.except.as_ref().unwrap().terms,
+            [Term::PathUnder(vec![format!("{d}/link/secret")])]
         );
     }
 

@@ -27,6 +27,7 @@ closes, so an interrupted session resumes at the first step that is not done.
 | `docs/21` | 2 `IMPLEMENTADO`, 5 `AMPLIADO` | points 3–6 are implemented as `docs/22` point 35; point 7 is already in `rec.sh` |
 | `docs/22` | 33 `AUDITADO`, 3 `IMPLEMENTADO`, 6 `AMPLIADO`, 1 `PENDIENTE` | implement 35, 36, 37, 40, 41, 42; amplify 43; audit 11, 38, 39 |
 | `docs/23` + `docs/24` | 10 `AUDITADO`, 44 `PENDIENTE` | amplify, in `docs/24`'s order |
+| `docs/26` | 4 `IMPLEMENTADO` | audit |
 
 ---
 
@@ -64,6 +65,14 @@ closes, so an interrupted session resumes at the first step that is not done.
 - **Found on the way:** `docs/24` point 50, a red `xtask` test since the fixture was sealed, fixed in
   the same run; point 51, a commit gate that runs no tests, open; and point 54, a process that
   outlives its parent is refused every open, open.
+
+## Step 2-bis — Implement `docs/26`: the names of a file
+
+**Estado:** IMPLEMENTADO
+
+- **Why:** a trap-mode rule has to hold when the session renames the file and when the operator wrote the
+  rule through a symbolic link.
+- **Implemented 2026-12-30,** its four points. **Next:** `/challenge-revision docs/26`.
 
 ## Step 3 — Implement `docs/22`'s amplified points
 

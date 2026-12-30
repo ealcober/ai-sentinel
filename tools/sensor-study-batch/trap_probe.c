@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// docs/24 measurement M8's probe: one open of argv[2] by one route, named by
-// argv[1], then one line on stdout:
+// docs/24 measurement M8's probe: one open or rename of argv[2] by one route,
+// named by argv[1], then one line on stdout:
 //
 //   probe: <mode> res=<descriptor, or -errno>
 //
@@ -12,6 +12,11 @@
 //   dir       open(path, O_RDONLY | O_DIRECTORY)         docs/24 point 45
 //   self      read "Pid:" from path; res is 1 when it is this process's, 0 when
 //             it is another's (path: /proc/self/status)  docs/24 point 53
+//   link      link(path, path + ".n")                    docs/26 point 1
+//   rename    rename(path, path + ".n"), a file or a     docs/26 point 1
+//             directory
+//   exchange  renameat2(path, path + ".n",               docs/26 point 1
+//             RENAME_EXCHANGE); both must exist
 //
 // It runs under `aisme run --trap-openat` on the host: that mode is Landlock
 // and seccomp in user space, with no BPF, as GATE F2's enforcement lines are.
@@ -73,10 +78,12 @@ static long pid_is_mine(const char *path) {
 
 int main(int argc, char **argv) {
     if (argc < 3) {
-        fprintf(stderr, "usage: trap-probe creat|fifo|nofollow|uring|dir|self <path>\n");
+        fprintf(stderr, "usage: trap-probe creat|fifo|nofollow|uring|dir|self|link|rename|exchange <path>\n");
         return 2;
     }
     const char *mode = argv[1], *path = argv[2];
+    char other[4096];
+    snprintf(other, sizeof other, "%s.n", path);
     long r;
     if (!strcmp(mode, "creat")) r = syscall(SYS_creat, path, 0600);
     else if (!strcmp(mode, "fifo")) r = open(path, O_RDONLY);
@@ -84,6 +91,9 @@ int main(int argc, char **argv) {
     else if (!strcmp(mode, "dir")) r = open(path, O_RDONLY | O_DIRECTORY);
     else if (!strcmp(mode, "self")) r = pid_is_mine(path);
     else if (!strcmp(mode, "uring")) r = uring_open(path);
+    else if (!strcmp(mode, "link")) r = link(path, other);
+    else if (!strcmp(mode, "rename")) r = rename(path, other);
+    else if (!strcmp(mode, "exchange")) r = syscall(SYS_renameat2, AT_FDCWD, path, AT_FDCWD, other, 2);
     else {
         fprintf(stderr, "trap-probe: unknown mode %s\n", mode);
         return 2;

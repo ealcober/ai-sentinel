@@ -21,7 +21,7 @@ fn main() {
         }
         _ => {
             println!(
-                "aisme run [--scope <path>…] [--trap-openat] [--escalate <prefix>…] -- <command> [args…]"
+                "aisme run [--scope <path>…] [--trap-openat] [--escalate <absolute prefix>…] -- <command> [args…]"
             );
             println!(
                 "aisme declare [--tool <name>] [--session <id>] [--phase start|end]   # from a tool hook, on stdin"

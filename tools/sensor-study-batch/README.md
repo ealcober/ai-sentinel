@@ -12,7 +12,7 @@ nothing.
 | M2 | Can `fmod_ret` on `security_file_open` deny an open without `bpf` in the active LSM list? (point 12) | guest, no AISME binary | `m2_fmod_ret.sh` |
 | M3 | Is `F2.WS.04`'s `unexpected BTF type id 45` aya-obj 0.3.0's, or the object's? (point 16) | host: parsing only, no `bpf(2)` call | `m3_parse/` |
 | M6 | Does an open made through another syscall ABI (i386 `int 0x80`, x32) escape `aisme run --trap-openat`'s escalate trap? (point 32) | guest, with the AISME binaries | `m6_compat_syscalls.sh`, which embeds `m6_probe.c` |
-| M8 | Does each other route to a path (`creat`, `io_uring`, `O_NOFOLLOW` on a link, a directory, a FIFO) behave under `--trap-openat` as the subset says? (points 31, 45, 47, 48, 49, 53) | host: `aisme run` is Landlock and seccomp, no BPF | `m8_trap_host.sh`, with `trap_probe.c` |
+| M8 | Does each other route to a path (`creat`, `io_uring`, `O_NOFOLLOW` on a link, a directory, a FIFO) behave under `--trap-openat` as the subset says, and is every rename and hard link refused? (points 31, 45, 47, 48, 49, 53; `docs/26` point 1) | host: `aisme run` is Landlock and seccomp, no BPF | `m8_trap_host.sh`, with `trap_probe.c` |
 
 M4, the tracepoint offsets on each kernel, is already measured by `cargo xtask vm probe`. M5, the
 initramfs kernel matrix, is measured when `docs/23` point 17 is built, because the measurement is

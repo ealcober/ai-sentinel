@@ -10,6 +10,11 @@
 # the home from the peer's uid. Nothing here hard-codes a path that only holds
 # on one machine, and nothing here is bound to a value the supervised process
 # chose.
+#
+# An open is judged by its canonical path. Both variables are bound with their
+# symbolic links resolved, and a `deny` or `escalate` rule whose own path is a
+# link covers the directory it points to as well. An `allow` rule and an
+# `except` cover what they say and no more (`docs/26`).
 
 [session.defaults]
 # The shipped values (Annex B). Written out rather than left implicit, because

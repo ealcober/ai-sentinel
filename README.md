@@ -58,7 +58,7 @@ syscall answered by the supervisor with a validated descriptor at **46.6 µs** p
 in-kernel deny costs **19× less** than the supervised round trip — which is the whole architectural
 argument, in figures. Reproduce with `cargo xtask bench-t0 --syscalls 100000`.
 
-**453 tests pass and the local gate is green** at the time of writing — `cargo test --workspace` and
+**462 tests pass and the local gate is green** at the time of writing — `cargo test --workspace` and
 `cargo xtask gate --level commit`. There is **no hosted CI**: every gate runs on your machine
 (`I-27`), which is a deliberate constraint and not an omission.
 
@@ -176,8 +176,10 @@ that write (`docs/22` point 34; the fix is `F3.OB.11`).
 policy, which is what makes the deny and escalate rules work — and today it refuses **every open for
 writing, even inside the scope**, because the supervisor only reproduces read-mode opens faithfully.
 It reproduces read-only opens of files and directories as the caller asked for them, refuses writes,
-`io_uring` and any FIFO opened without `O_NONBLOCK`, and runs native 64-bit programs only: a 32-bit program gets `ENOSYS` from its
-first syscall. Use it for scripted runs and testing. Widening the supervisor to the write class is one of the
+`io_uring`, any FIFO opened without `O_NONBLOCK`, and every rename and hard link, so that a file keeps the
+name a rule knows it by, and runs native 64-bit programs only: a 32-bit program gets `ENOSYS` from its
+first syscall. A rule names paths: a file that already had another name when the session started is
+judged by the name it is opened with. Use it for scripted runs and testing. Widening the supervisor to the write class is one of the
 routes costed for `F3.EN.11`/`F3.EN.12`, and the choice among them is still open.
 
 **3. Install the intent hook** — optional, and it is what lets AISME attribute each action to the

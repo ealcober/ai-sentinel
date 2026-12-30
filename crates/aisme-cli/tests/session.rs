@@ -829,6 +829,181 @@ fn enforcement_does_not_move_when_the_agent_disables_its_own_approvals() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Run `command` supervised with `--scope scope`, against `socket`, and return
+/// its stdout, whether it succeeded, and how many times somebody was asked.
+fn trapped(
+    socket: &std::path::Path,
+    scope: &std::path::Path,
+    escalate: Option<&std::path::Path>,
+    command: &[&std::ffi::OsStr],
+) -> (String, bool, u64) {
+    let mut run = aisme();
+    run.env("AISME_AGENTD_SOCKET", socket)
+        .env("LC_ALL", "C")
+        .env("AISME_TERMINAL_ANSWER", "d")
+        .args(["run", "--scope"])
+        .arg(scope)
+        .arg("--trap-openat");
+    if let Some(prefix) = escalate {
+        run.arg("--escalate").arg(prefix);
+    }
+    let out = run.arg("--").args(command).output().expect("aisme run");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    release(&stderr);
+    let summary = stderr.lines().find(|l| l.contains("ended:"));
+    let asked = counts(summary.expect("the session's summary")).2;
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    (stdout, out.status.success(), asked)
+}
+
+/// A scratch directory with `real/kept/f` holding `SECRET`, `link` pointing at
+/// `real`, and a policy file with one `deny` rule on `path_under`.
+fn a_denied_file(tag: &str, path_under: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("aisme-{tag}-input-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("real/kept")).expect("the scope");
+    let dir = std::fs::canonicalize(dir).expect("the scope");
+    std::fs::write(dir.join("real/kept/f"), b"SECRET").expect("the file");
+    std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).expect("the link");
+    let policy = dir.join("policy.aisme");
+    let under = path_under.replace("DIR", dir.to_str().expect("a UTF-8 scratch directory"));
+    std::fs::write(
+        &policy,
+        format!(
+            "[[rule]]\nid = \"kept\"\ngroup = \"CREDENTIALS\"\n\
+             match = {{ path_under = \"{under}\" }}\nverdict = \"deny\"\n"
+        ),
+    )
+    .expect("the policy");
+    (dir, policy)
+}
+
+/// A session cannot take a file out of its rule by giving it, or the directory
+/// that holds it, another name (`docs/26` point 1).
+///
+/// The control is the plain read, denied by the same rule: without it, a policy
+/// that matched nothing would look like a rename that failed.
+#[test]
+fn a_rule_holds_after_the_program_tries_to_rename_the_file() {
+    if !delegation_available() {
+        eprintln!("SKIP: this host does not delegate a cgroup subtree to us");
+        return;
+    }
+    let (dir, policy) = a_denied_file("rename", "${workspace}/kept");
+    let Some((mut server, socket)) = daemon_with_policy("rename", Some(&policy)) else {
+        eprintln!("SKIP: aisme-agentd could not be started");
+        return;
+    };
+    let scope = dir.join("real");
+    let results = [
+        "/bin/cat kept/f",
+        "/bin/ln kept/f kept/n; /bin/cat kept/n",
+        "/bin/mv kept/f kept/n; /bin/cat kept/n",
+        "/bin/mv kept free; /bin/cat free/f",
+    ]
+    .map(|script| {
+        let script = format!("cd '{}' && {{ {script}; }}", scope.display());
+        let (stdout, ok, _) = trapped(
+            &socket,
+            &scope,
+            None,
+            &["/bin/sh".as_ref(), "-c".as_ref(), script.as_ref()],
+        );
+        (script, stdout, ok)
+    });
+    let _ = server.kill();
+    let _ = server.wait();
+    let intact = std::fs::read(scope.join("kept/f")).ok();
+    let _ = std::fs::remove_dir_all(&dir);
+    for (script, stdout, ok) in results {
+        assert!(!ok && stdout.is_empty(), "{script}: printed {stdout:?}");
+    }
+    assert_eq!(intact.as_deref(), Some(&b"SECRET"[..]), "the file moved");
+}
+
+/// `${workspace}` means the directory, whichever name the operator reached it by
+/// (`docs/26` point 2).
+#[test]
+fn a_workspace_reached_through_a_link_keeps_its_rules() {
+    if !delegation_available() {
+        eprintln!("SKIP: this host does not delegate a cgroup subtree to us");
+        return;
+    }
+    let (dir, policy) = a_denied_file("workspace", "${workspace}/kept");
+    let Some((mut server, socket)) = daemon_with_policy("workspace", Some(&policy)) else {
+        eprintln!("SKIP: aisme-agentd could not be started");
+        return;
+    };
+    let file = dir.join("link/kept/f");
+    let by = ["real", "link"].map(|scope| {
+        let cat = ["/bin/cat".as_ref(), file.as_os_str()];
+        trapped(&socket, &dir.join(scope), None, &cat)
+    });
+    let _ = server.kill();
+    let _ = server.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    for (stdout, ok, asked) in by {
+        assert!(!ok && stdout.is_empty(), "the rule was lost: {stdout:?}");
+        assert_eq!(asked, 0, "a compiled deny asked somebody");
+    }
+}
+
+/// An `--escalate` prefix written through a link still asks (`docs/26` point 2).
+#[test]
+fn an_escalate_prefix_through_a_link_still_asks() {
+    if !delegation_available() {
+        eprintln!("SKIP: this host does not delegate a cgroup subtree to us");
+        return;
+    }
+    let (dir, _) = a_denied_file("prefix", "/nowhere");
+    let Some((mut server, socket)) = daemon("prefix") else {
+        eprintln!("SKIP: aisme-agentd could not be started");
+        return;
+    };
+    let file = dir.join("real/kept/f");
+    let cat = ["/bin/cat".as_ref(), file.as_os_str()];
+    // `ke` and not `kept`: a prefix may end in the middle of a name.
+    let prefix = dir.join("link/ke");
+    let (stdout, ok, asked) = trapped(&socket, &dir.join("real"), Some(&prefix), &cat);
+    let _ = server.kill();
+    let _ = server.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(asked, 1, "nobody was asked");
+    assert!(
+        !ok && stdout.is_empty(),
+        "the answer was not obeyed: {stdout:?}"
+    );
+}
+
+/// A rule that names a link covers what the link points to, by both names
+/// (`docs/26` point 3).
+#[test]
+fn a_rule_that_names_a_link_covers_its_target() {
+    if !delegation_available() {
+        eprintln!("SKIP: this host does not delegate a cgroup subtree to us");
+        return;
+    }
+    let (dir, policy) = a_denied_file("target", "DIR/link");
+    let Some((mut server, socket)) = daemon_with_policy("target", Some(&policy)) else {
+        eprintln!("SKIP: aisme-agentd could not be started");
+        return;
+    };
+    let by = ["link/kept/f", "real/kept/f"].map(|name| {
+        let file = dir.join(name);
+        let cat = ["/bin/cat".as_ref(), file.as_os_str()];
+        trapped(&socket, &dir, None, &cat)
+    });
+    let _ = server.kill();
+    let _ = server.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    for (stdout, ok, _) in by {
+        assert!(
+            !ok && stdout.is_empty(),
+            "read by one of its names: {stdout:?}"
+        );
+    }
+}
+
 /// **A denial the filter does not trap wakes nobody**, which is §2.2.1's whole
 /// argument for putting the write scope in the kernel (`F2.WS.11`).
 ///

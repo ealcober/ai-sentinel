@@ -61,7 +61,7 @@ pub struct Invocation {
 /// to run is a typo, and exec'ing a shell for it would supervise the wrong
 /// process and report success.
 pub fn parse(args: &[String]) -> Result<Invocation, String> {
-    const USAGE: &str = "usage: aisme run [--scope <path>…] [--trap-openat] [--escalate <prefix>…] -- <command> [args…]";
+    const USAGE: &str = "usage: aisme run [--scope <path>…] [--trap-openat] [--escalate <absolute prefix>…] -- <command> [args…]";
     let mut scopes = Vec::new();
     let mut trap_openat = false;
     let mut escalate = Vec::new();
@@ -91,6 +91,14 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                 let prefix = rest
                     .next()
                     .ok_or_else(|| format!("--escalate needs a path prefix\n{USAGE}"))?;
+                if !prefix.starts_with('/') {
+                    // Every open is judged by its absolute path, so a relative
+                    // prefix is a class that is never asked about (`docs/26`
+                    // point 2). Said now rather than discovered later.
+                    return Err(format!(
+                        "--escalate {prefix}: not an absolute path, so it would match nothing\n{USAGE}"
+                    ));
+                }
                 escalate.push(prefix.clone());
             }
             other => return Err(format!("unknown argument {other}\n{USAGE}")),
@@ -307,6 +315,8 @@ fn register(
     // different workspaces, so a policy compiled once before either existed
     // would be a policy about neither. The value is the scope this session
     // declared, which the person launching the agent chose — never the agent.
+    // It travels as it was typed: the daemon resolves its symbolic links, for
+    // every client alike (`docs/26` point 2).
     let _ = write!(
         params,
         r#","scope":"{}""#,
@@ -632,6 +642,17 @@ mod tests {
     fn a_scope_that_does_not_exist_is_refused_before_anything_is_created() {
         let problem = parse(&argv(&["--scope", "/nonexistent/aisme", "--", "true"])).unwrap_err();
         assert!(problem.contains("no such path"), "{problem}");
+    }
+
+    /// A relative prefix would match no open at all, so it is refused and named
+    /// (`docs/26` point 2).
+    #[test]
+    fn a_relative_escalate_prefix_is_refused() {
+        let with = |prefix: &str| parse(&argv(&["--escalate", prefix, "--", "true"]));
+        let problem = with("secrets/").unwrap_err();
+        assert!(problem.contains("secrets/"), "{problem}");
+        assert!(problem.contains("absolute"), "{problem}");
+        assert_eq!(with("/tmp/esc-").unwrap().escalate, argv(&["/tmp/esc-"]));
     }
 
     /// `--trap-openat` is opt-in, and its absence is the default state rather

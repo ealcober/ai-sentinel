@@ -251,10 +251,37 @@ const TRAPPED: [i64; 3] = [
 /// `EPERM` says the kernel has it and the policy refuses it; runtimes that use
 /// `io_uring` fall back on it, as they do under codex's sandbox and Docker's
 /// default profile, which refuse it the same way.
-const REFUSED_EPERM: [i64; 3] = [
+///
+/// **And every call that gives an existing file another name** (`docs/26`
+/// point 1). The supervisor decides on a path, so a file under a new name is
+/// a file no rule covers: measured 2026-12-30, a denied and an escalate-class
+/// file inside the write scope were read after one `link` or `rename`, with
+/// nobody asked. Landlock stops a move between directories and not one within
+/// a directory. Refusing costs little here, because this mode refuses every
+/// open for writing, so the save that ends in a rename never gets that far.
+/// The supervisor that reproduces writes (`F3.EN.12`) has to trap these
+/// instead and decide on both names. `EPERM` and not `EXDEV`: `mv` answers
+/// `EXDEV` by copying, which ends in a refused write and a worse message.
+#[cfg(target_arch = "x86_64")]
+const REFUSED_EPERM: [i64; 8] = [
     libc::SYS_io_uring_setup,
     libc::SYS_io_uring_enter,
     libc::SYS_io_uring_register,
+    libc::SYS_link,
+    libc::SYS_linkat,
+    libc::SYS_rename,
+    libc::SYS_renameat,
+    libc::SYS_renameat2,
+];
+/// As above. aarch64 has no `link` and no `rename`.
+#[cfg(target_arch = "aarch64")]
+const REFUSED_EPERM: [i64; 6] = [
+    libc::SYS_io_uring_setup,
+    libc::SYS_io_uring_enter,
+    libc::SYS_io_uring_register,
+    libc::SYS_linkat,
+    libc::SYS_renameat,
+    libc::SYS_renameat2,
 ];
 
 /// One classic-BPF instruction.
@@ -314,8 +341,9 @@ fn filter_program() -> Vec<libc::sock_filter> {
 /// Install the escalate-class filter on **this** process and return the
 /// listener.
 ///
-/// Every syscall that opens a path is trapped, `io_uring` and any syscall of a
-/// foreign ABI are refused in the kernel, and everything else is allowed
+/// Every syscall that opens a path is trapped; `io_uring`, every call that
+/// renames or links a file, and any syscall of a foreign ABI are refused in the
+/// kernel; and everything else is allowed
 /// ([`filter_program`]). The filter is irreversible and inherited across
 /// `exec`, which is why it is installed in `aisme run`'s pre-exec hook: after
 /// `exec` there is a window, and a window is what this design has none of.
@@ -2549,9 +2577,9 @@ mod tests {
     }
 
     /// The filter's decisions, read off the program itself (`docs/24` points
-    /// 31, 32, 47): every path-opening syscall trapped, `io_uring` refused with
-    /// `EPERM`, a foreign arch and the x32 bit refused with `ENOSYS`, the rest
-    /// allowed.
+    /// 31, 32, 47; `docs/26` point 1): every path-opening syscall trapped,
+    /// `io_uring` and every rename and link refused with `EPERM`, a foreign arch
+    /// and the x32 bit refused with `ENOSYS`, the rest allowed.
     #[test]
     #[cfg(target_arch = "x86_64")]
     fn the_filter_program_decides_by_arch_and_number() {
@@ -2578,6 +2606,11 @@ mod tests {
             libc::SYS_io_uring_setup,
             libc::SYS_io_uring_enter,
             libc::SYS_io_uring_register,
+            libc::SYS_link,
+            libc::SYS_linkat,
+            libc::SYS_rename,
+            libc::SYS_renameat,
+            libc::SYS_renameat2,
         ] {
             assert_eq!(
                 run_filter(&program, native, nr(refused)),
@@ -2598,6 +2631,62 @@ mod tests {
             run_filter(&program, native, 0x4000_0000 | nr(libc::SYS_openat)),
             enosys
         );
+    }
+
+    /// No call gives a file another name, and nobody is woken (`docs/26`
+    /// point 1): a rule names a path, so a renamed file is one no rule covers.
+    #[test]
+    #[cfg(target_arch = "x86_64")]
+    fn a_protected_file_keeps_its_name() {
+        use std::os::fd::AsFd as _;
+        use std::os::unix::ffi::OsStrExt as _;
+
+        let dir = std::env::temp_dir().join(format!("aisme-names-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("kept"), b"x").unwrap();
+        let c = |name: &str| std::ffi::CString::new(dir.join(name).as_os_str().as_bytes()).unwrap();
+        let (kept, other) = (c("kept"), c("other"));
+        let (pid, parent, child_end) = supervised(|_| {
+            let (from, to, at) = (kept.as_ptr(), other.as_ptr(), libc::AT_FDCWD);
+            let refused = |rc: libc::c_long| {
+                // SAFETY: errno immediately after the call it describes.
+                rc == -1 && unsafe { *libc::__errno_location() } == libc::EPERM
+            };
+            // SAFETY: two NUL-terminated paths that outlive every call.
+            unsafe {
+                i32::from(refused(libc::syscall(libc::SYS_link, from, to)))
+                    | i32::from(refused(libc::syscall(
+                        libc::SYS_linkat,
+                        at,
+                        from,
+                        at,
+                        to,
+                        0,
+                    ))) << 1
+                    | i32::from(refused(libc::syscall(libc::SYS_rename, from, to))) << 2
+                    | i32::from(refused(libc::syscall(libc::SYS_renameat, at, from, at, to))) << 3
+                    | i32::from(refused(libc::syscall(
+                        libc::SYS_renameat2,
+                        at,
+                        from,
+                        at,
+                        to,
+                        0,
+                    ))) << 4
+            }
+        });
+        drop(child_end);
+        let listener = recv_fd(parent.as_fd()).expect("the listener");
+        let mut seen = 0;
+        super::serve_notifications_with(listener.as_fd(), |_, _| true, |_, _, _| seen += 1)
+            .expect("the supervisor");
+        let code = reap(pid);
+        let names = (dir.join("kept").exists(), dir.join("other").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(code, 0b1_1111, "a call was not refused with EPERM");
+        assert_eq!(names, (true, false), "the file's names changed");
+        assert_eq!(seen, 0, "a refused call woke the supervisor {seen} time(s)");
     }
 
     /// `io_uring` is refused in the kernel and nobody is woken (`docs/24`

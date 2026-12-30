@@ -24,6 +24,7 @@ gcc -O1 -static -Wall -Wextra -Werror -o "$W/probe" "$ROOT/tools/sensor-study-ba
 
 S="$W/scope"; mkdir -p "$W/wal" "$S/dir"
 echo x > "$S/esc-uring"; echo x > "$S/file"; ln -s "$S/file" "$S/link"; mkfifo "$S/fifo"
+mkdir "$S/named-dir"; for f in link rename exchange exchange.n; do echo x > "$S/esc-$f"; done
 "$B/aisme-agentd" --run "$W/wal" --serve-ipc "$W/a.sock" > "$W/agentd.log" 2>&1 & D=$!
 for _ in $(seq 50); do grep -q '^ipc: serving' "$W/agentd.log" && break; sleep 0.1; done
 grep -q '^ipc: serving' "$W/agentd.log" || { tail -3 "$W/agentd.log" >&2; exit 2; }
@@ -48,6 +49,10 @@ route dir      "$S/dir"           fd  0   # point 45: reproduced
 route dir      "$S/file"          -20 0   # point 45: ENOTDIR
 route fifo     "$S/fifo"          -13 0   # point 48: refused, not held
 route self     /proc/self/status  1   0   # point 53: the caller's own
+route link     "$S/esc-link"      -1  0   # docs/26 point 1: EPERM in the filter
+route rename   "$S/esc-rename"    -1  0   # docs/26 point 1
+route rename   "$S/named-dir"     -1  0   # docs/26 point 1: a directory too
+route exchange "$S/esc-exchange"  -1  0   # docs/26 point 1
 if [ -e "$S/esc-creat" ]; then echo "  creat made its file"; BAD=1; fi
 [ $BAD -eq 0 ] && echo "  M8: PASS" || echo "  M8: FAIL"
 exit $BAD

@@ -939,6 +939,19 @@ in front of `locate_errno`.
 - **To amplify:** `PR_SET_CHILD_SUBREAPER` on `aisme run`, which keeps orphans its descendants, and
   who reaps them then (point 52).
 
+## Point 55 — A test of the WAL tail fails on a loaded machine
+
+**Estado:** PENDIENTE
+
+- **Emerged 2026-12-30** in a workspace run with another build in progress: `a_killed_tail_loses_nothing`
+  failed with *"the killed run printed nothing at all"*. Alone it passed 20 of 20, and the next
+  workspace run passed.
+- **Reading:** the test kills the tail after a fixed 400 ms (`crates/aisme-forensicd/tests/tail.rs`), and
+  a loaded machine may not have printed the first record by then.
+- **Harm today:** none in the product; a false red in the suite. **Bias:** conservative.
+  **Falsified by:** the same failure with the test waiting for the first line instead of the clock.
+- **To amplify:** read the child's first line, then kill it.
+
 ---
 
 ## Order and measurements

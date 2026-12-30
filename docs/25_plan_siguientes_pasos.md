@@ -10,7 +10,7 @@ closes, so an interrupted session resumes at the first step that is not done.
 - **`F0.ASSET.02` is sealed**, version 1.0.0 (`tests/fixtures/reference-trace/`). The owner chose
   remedy (A) for its 9.4 % optimistic bias (`docs/22` point 40). The offline re-derivation at 1.1.0
   follows that point's implementation.
-- **`docs/23` and `docs/24` study fourteen open projects** in 54 points. The measurement batch has run:
+- **`docs/23` and `docs/24` study fourteen open projects** in 55 points. The measurement batch has run:
   - **M1:** a file opened through `io_uring` reaches no sensor event (point 1);
   - **M2:** `fmod_ret` on `security_file_open` denies at L2 without a reboot on 5.10 and 6.8 (point 12);
   - **M3:** `F2.WS.04`'s BTF blocker is a forward-declared key type, not the aya version (point 16);
@@ -26,8 +26,8 @@ closes, so an interrupted session resumes at the first step that is not done.
 | `docs/20` | 10 `IMPLEMENTADO` | nothing |
 | `docs/21` | 2 `IMPLEMENTADO`, 5 `AMPLIADO` | points 3–6 are implemented as `docs/22` point 35; point 7 is already in `rec.sh` |
 | `docs/22` | 33 `AUDITADO`, 3 `IMPLEMENTADO`, 6 `AMPLIADO`, 1 `PENDIENTE` | implement 35, 36, 37, 40, 41, 42; amplify 43; audit 11, 38, 39 |
-| `docs/23` + `docs/24` | 10 `AUDITADO`, 44 `PENDIENTE` | amplify, in `docs/24`'s order |
-| `docs/26` | 4 `IMPLEMENTADO` | audit |
+| `docs/23` + `docs/24` | 10 `AUDITADO`, 45 `PENDIENTE` | amplify, in `docs/24`'s order |
+| `docs/26` | 5 `IMPLEMENTADO` | audit |
 
 ---
 
@@ -71,8 +71,8 @@ closes, so an interrupted session resumes at the first step that is not done.
 **Estado:** IMPLEMENTADO
 
 - **Why:** a trap-mode rule has to hold when the session renames the file and when the operator wrote the
-  rule through a symbolic link.
-- **Implemented 2026-12-30,** its four points. **Next:** `/challenge-revision docs/26`.
+  rule through a symbolic link, or keeps a protected file somewhere else and links it.
+- **Implemented 2026-12-30,** its five points. **Next:** `/challenge-revision docs/26`.
 
 ## Step 3 — Implement `docs/22`'s amplified points
 

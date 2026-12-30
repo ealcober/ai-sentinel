@@ -14,6 +14,7 @@
 
 mod declare;
 mod ipc;
+mod links;
 mod platform;
 mod runtime;
 mod selfobs;

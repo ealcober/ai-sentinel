@@ -2,9 +2,9 @@
 
 **Written 2026-12-30.** Trap mode (`aisme run --trap-openat`) decides on a path. The supervisor
 locates the file first and decides on its canonical path, so a symbolic link, a `..` or `/proc/self/fd`
-changes nothing (`I-28`). This plan covers what that leaves: the program changing the file's name, and
-the operator writing a rule by a name that is not the canonical one. In both, the rule does not apply
-and nothing says so.
+changes nothing (`I-28`). This plan covers what that leaves: the program changing the file's name,
+the operator writing a rule by a name that is not the canonical one, and a protected file that is a
+link to somewhere else. In all three, the rule does not apply and nothing says so.
 
 **Numbering.** Points are this file's own. Two open points of the same area stay where they were
 written: `docs/24` point 51 (the commit gate runs no tests) and point 54 (a process that outlives its
@@ -40,12 +40,14 @@ ruleset denies unless it grants it, and AISME's does not (`crates/aisme-linux/sr
 | `--escalate` with a prefix that goes through a symbolic link | **read, 0 asked** |
 | `deny` on `<link>/**`, where `<link>` is a symbolic link; opened as `<link>/f` | **read** |
 | The same rule; opened by the canonical path | **read** |
+| `deny` on `<dir>`, a real directory whose file `f` is a symbolic link; opened by either name | **read** |
+| `--escalate <dir>/`, the same directory; opened by either name | **read, 0 asked** |
 
 Benign programs with and without point 1's filter, same exit code and same output: `ls`, `git status`,
 `git log`, `git diff`, `python3` with a subprocess, `node -e`, `cargo --version`, `grep -r`, `mkdir`.
 `mv` fails with the filter. The `git` commands exit 128 in trap mode either way.
 
-**With points 1–3 implemented,** the same runs on the same host: every row of the first table marked
+**With points 1–3 and 5 implemented,** the same runs on the same host: every row of the first table marked
 *read* answers `EPERM`, except the last, and every row of the second is refused, or asked under
 `--escalate`.
 
@@ -199,12 +201,60 @@ not have.
 **5. Documentation.** README, the trap-mode paragraph: *"A rule names paths: a file that already had
 another name when the session started is judged by the name it is opened with."*
 
+## Point 5 — A file inside a protected directory is a symbolic link to somewhere else
+
+**Estado:** IMPLEMENTADO
+
+**1. Challenge.** `~/.aws` is a real directory and `~/.aws/credentials` is a link into a dotfiles
+directory. The open is judged as the target, which `${home}/.aws/**` does not name. Three ways to close it:
+- **Judge both names of an open.** The supervisor would have to report every link it crossed, and the
+  file would still be read by its canonical name.
+- **Refuse a policy whose directory holds a link.** It turns a common setup into a failure to start.
+- **Search the directory once, when the session registers,** and add what its links lead to. Taken: the
+  rule already gains its own target there (point 3).
+- **Harm today:** yes, measured, for `deny` and `--escalate`. **Bias:** optimistic. **Falsified by:** the
+  last two rows of the second table being refused by the binaries of `df48855`.
+
+**2. Verification.** Safe, in one direction only, as in point 3: only `deny` and `escalate` widen. What it
+must not do is block ordinary programs, so three targets are not followed: a device (a masked `systemd`
+unit is a link to `/dev/null`), a directory that contains the one searched, and one that does not exist.
+A link the rule's `except` names is left alone. An `except` on a path below a linked directory is not
+carried over to the target, which refuses more. The search does not leave its filesystem, except through
+a link, and reads at most 10 000 entries for each value of a rule. Every link not followed is reported on
+stderr, except a device and one the rule already covers.
+
+**Limits, stated:** a pattern with no directory, such as `**/.env`, is not searched. The links are the
+ones there when the session registers.
+
+**3. Implementation.** `crates/aisme-agentd/src/links.rs`, new: `values_behind` takes one value of a rule and
+returns those to add. `Names` says how a value names files: `path_under`, `path_glob` or an `--escalate`
+prefix. A linked directory keeps what is left of the glob: `kept/*/*.pem` through `kept/dir` gives
+`<target>/*.pem`. In `ipc.rs`, `cover_link_targets` calls it for each value and `escalate_prefixes` for each
+prefix.
+
+**4. Tests.**
+- New in `links.rs`: `a_linked_file_and_a_linked_directory_are_covered_by_every_kind_of_rule`,
+  `a_link_inside_what_a_link_leads_to_is_followed_and_a_loop_ends`,
+  `what_would_block_ordinary_programs_is_not_followed` and
+  `the_search_is_bounded_and_takes_the_nearest_first`.
+- New, `session.rs`: `a_file_linked_into_a_protected_directory_is_protected`, by both names, with `deny` and
+  with `--escalate`, and a file beside the target that is still read.
+- **Acceptance:** `cargo test --workspace` passes, and those tests turn red with each of these undone: the
+  search for a rule, the search for a prefix, the `except`, the device, the enclosing directory, and the
+  links behind a link.
+- **Measured 2026-12-30:** as written, 467 passed. Predicted under 0.5 s for a rule on a whole home, whose
+  search reaches the bound; measured 0.7 s the first time and 0.09 s the second, in a debug build. A
+  directory such as `~/.ssh` takes under 1 ms.
+
+**5. Documentation.** README, the trap-mode paragraph. CHANGELOG, *Security*. The header of
+`deploy/policy/skeleton.aisme`.
+
 ---
 
 ## Order
 
 1. Points 2 and 3 share `resolved_path`, so 2, then 3; 1 is independent; 4 goes with the README text.
-2. The four are implemented in one run and one commit, with this file. `docs/25` places it before its
+2. Points 1–4 are implemented in one run and one commit, with this file, and point 5 in the next. `docs/25` places it before its
    step 3, because a rule that fails silently comes first.
 3. A guest run is not needed for acceptance: nothing here depends on the kernel's version beyond what M6
    and M8 cover. The next guest run carries M6 as it is.

@@ -58,7 +58,7 @@ syscall answered by the supervisor with a validated descriptor at **46.6 µs** p
 in-kernel deny costs **19× less** than the supervised round trip — which is the whole architectural
 argument, in figures. Reproduce with `cargo xtask bench-t0 --syscalls 100000`.
 
-**462 tests pass and the local gate is green** at the time of writing — `cargo test --workspace` and
+**467 tests pass and the local gate is green** at the time of writing — `cargo test --workspace` and
 `cargo xtask gate --level commit`. There is **no hosted CI**: every gate runs on your machine
 (`I-27`), which is a deliberate constraint and not an omission.
 
@@ -179,7 +179,9 @@ It reproduces read-only opens of files and directories as the caller asked for t
 `io_uring`, any FIFO opened without `O_NONBLOCK`, and every rename and hard link, so that a file keeps the
 name a rule knows it by, and runs native 64-bit programs only: a 32-bit program gets `ENOSYS` from its
 first syscall. A rule names paths: a file that already had another name when the session started is
-judged by the name it is opened with. Use it for scripted runs and testing. Widening the supervisor to the write class is one of the
+judged by the name it is opened with. A `deny` or `escalate` rule on a directory also covers what the
+symbolic links inside it lead to when the session starts, within the limits the daemon reports on
+stderr ([docs/26](docs/26_plan_nombres_de_un_fichero.md) point 5). Use it for scripted runs and testing. Widening the supervisor to the write class is one of the
 routes costed for `F3.EN.11`/`F3.EN.12`, and the choice among them is still open.
 
 **3. Install the intent hook** — optional, and it is what lets AISME attribute each action to the

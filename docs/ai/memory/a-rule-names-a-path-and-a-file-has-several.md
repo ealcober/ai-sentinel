@@ -5,7 +5,7 @@ type: domain
 ---
 
 The supervisor judges an open by its **canonical path**. That closes every spelling of one name, and
-leaves two ways for a rule to stop applying in silence:
+leaves three ways for a rule to stop applying in silence:
 
 - **The file gets another name.** `link`, `rename` and their variants act on a file inside the write
   scope. Landlock stops a move between directories, because it never grants
@@ -14,6 +14,10 @@ leaves two ways for a rule to stop applying in silence:
 - **The rule has another name.** What the operator writes goes through symbolic links; an open never
   does. The daemon resolves the rule's side at registration (`resolved_path`,
   `cover_link_targets`, `crates/aisme-agentd/src/ipc.rs`).
+- **The file is a link.** The directory is the one the rule names and the file inside it lives
+  elsewhere, as a dotfiles directory keeps it. The daemon follows the links it finds there at
+  registration (`crates/aisme-agentd/src/links.rs`). Following every link breaks ordinary programs: a
+  masked `systemd` unit is a link to `/dev/null`, and a link to a parent would protect everything.
 
 **Why it matters:** a rule that cannot match looks exactly like a rule that had nothing to match.
 

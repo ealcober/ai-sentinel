@@ -785,11 +785,11 @@ fn resolved_pattern(glob: &str) -> Option<String> {
 }
 
 /// What the policy's globs give a meaning to.
-const GLOB_CHARS: [char; 3] = ['*', '?', '['];
+pub const GLOB_CHARS: [char; 3] = ['*', '?', '['];
 
 /// `path`, unless reading it as a glob would change what it names. The grammar
 /// has no escape, so such a target cannot be written in a pattern.
-fn literal_in_a_glob(path: String) -> Option<String> {
+pub fn literal_in_a_glob(path: String) -> Option<String> {
     if path.contains(GLOB_CHARS) {
         eprintln!("policy: {path} holds a wildcard character, so no pattern can name it");
         return None;
@@ -798,7 +798,8 @@ fn literal_in_a_glob(path: String) -> Option<String> {
 }
 
 /// Make each `deny` and `escalate` rule cover what its own path points to
-/// (`docs/26` point 3).
+/// (`docs/26` point 3), and what the links inside that directory point to
+/// (point 5).
 ///
 /// `~/.aws` kept elsewhere and linked is ordinary, and a rule on it matched no
 /// open by either name. The target is **added**: the rule keeps what it says.
@@ -807,21 +808,36 @@ fn literal_in_a_glob(path: String) -> Option<String> {
 /// because widening either permits more, and a link the agent left in its own
 /// workspace could then choose what it permits.
 fn cover_link_targets(policy: &mut aisme_core::policy::CompiledPolicy) {
-    use aisme_core::policy::Term;
+    use crate::links::{values_behind, Names};
+    use aisme_core::policy::{glob_match, Term};
     use aisme_ebpf_common::Verdict;
 
     for rule in &mut policy.rules {
         if !matches!(rule.verdict, Verdict::Deny | Verdict::Escalate) {
             continue;
         }
+        // The evaluator's reading of an `except` when only the path is known: a
+        // term on anything else does not hold.
+        let excepted = |path: &str| {
+            rule.except.as_ref().is_some_and(|except| {
+                except.terms.iter().all(|term| match term {
+                    Term::PathUnder(under) => under.iter().any(|u| Path::new(path).starts_with(u)),
+                    Term::PathGlob(globs) => globs.iter().any(|g| glob_match(g, path)),
+                    _ => false,
+                })
+            })
+        };
         for term in &mut rule.predicate.terms {
-            let (values, resolve): (_, fn(&str) -> Option<String>) = match term {
-                Term::PathUnder(values) => (values, resolved_path),
-                Term::PathGlob(values) => (values, resolved_pattern),
+            let (values, resolve, names): (_, fn(&str) -> Option<String>, _) = match term {
+                Term::PathUnder(values) => (values, resolved_path, Names::Under),
+                Term::PathGlob(values) => (values, resolved_pattern, Names::Glob),
                 _ => continue,
             };
-            let targets: Vec<String> = values.iter().filter_map(|v| resolve(v)).collect();
-            values.extend(targets);
+            for written in values.clone() {
+                let canonical = resolve(&written).unwrap_or(written);
+                values.extend(values_behind(names, &canonical, &excepted));
+                values.push(canonical);
+            }
             // The canonical order `compile` promises (`PL-03`).
             values.sort();
             values.dedup();
@@ -872,6 +888,18 @@ fn compile_for_session(
     })?;
     cover_link_targets(&mut compiled);
     Ok(compiled)
+}
+
+/// An `--escalate` prefix as it was typed, what it resolves to, and what the
+/// links under it lead to.
+fn escalate_prefixes(typed: &str) -> Vec<String> {
+    use crate::links::{values_behind, Names};
+
+    let canonical = resolved_path(typed).unwrap_or_else(|| typed.to_owned());
+    let mut prefixes = values_behind(Names::Prefix, &canonical, &|_| false);
+    prefixes.extend([typed.to_owned(), canonical]);
+    prefixes.dedup();
+    prefixes
 }
 
 fn register_session(
@@ -949,13 +977,13 @@ fn register_session(
         // An empty list is a session that escalates nothing, which is a real
         // state and the default: every open it makes is answered with a
         // validated descriptor and nobody is asked. Each prefix is kept as it
-        // was typed and joined by what it resolves to: adding only asks more.
+        // was typed and joined by what it resolves to and by what the links
+        // under it lead to: adding only asks more.
         escalate: match request.params.get("escalate") {
             Some(Value::Array(items)) => items
                 .iter()
                 .filter_map(Value::as_str)
-                .flat_map(|prefix| [Some(prefix.to_owned()), resolved_path(prefix)])
-                .flatten()
+                .flat_map(escalate_prefixes)
                 .collect(),
             _ => Vec::new(),
         },

@@ -1004,6 +1004,58 @@ fn a_rule_that_names_a_link_covers_its_target() {
     }
 }
 
+/// A protected directory whose file is a link to somewhere else, which is how a
+/// dotfiles directory keeps `~/.aws/credentials` (`docs/26` point 5). Refused by
+/// both names under a policy, and asked about under `--escalate`.
+#[test]
+fn a_file_linked_into_a_protected_directory_is_protected() {
+    if !delegation_available() {
+        eprintln!("SKIP: this host does not delegate a cgroup subtree to us");
+        return;
+    }
+    let (dir, policy) = a_denied_file("inside", "DIR/store");
+    std::fs::create_dir(dir.join("store")).expect("the protected directory");
+    std::os::unix::fs::symlink(dir.join("real/kept/f"), dir.join("store/f")).expect("the link");
+    std::fs::write(dir.join("real/plain"), b"PLAIN").expect("the control");
+    let cat = |socket: &std::path::Path, name: &str, escalate: Option<&std::path::Path>| {
+        let file = dir.join(name);
+        let command = ["/bin/cat".as_ref(), file.as_os_str()];
+        trapped(socket, &dir, escalate, &command)
+    };
+
+    let Some((mut server, socket)) = daemon_with_policy("inside", Some(&policy)) else {
+        eprintln!("SKIP: aisme-agentd could not be started");
+        return;
+    };
+    let denied = ["store/f", "real/kept/f"].map(|name| cat(&socket, name, None));
+    let beside = cat(&socket, "real/plain", None);
+    let _ = server.kill();
+    let _ = server.wait();
+
+    let Some((mut server, socket)) = daemon("inside-esc") else {
+        eprintln!("SKIP: aisme-agentd could not be started");
+        return;
+    };
+    let prefix = dir.join("store/");
+    let escalated = ["store/f", "real/kept/f"].map(|name| cat(&socket, name, Some(&prefix)));
+    let _ = server.kill();
+    let _ = server.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+
+    for (stdout, ok, asked) in denied {
+        assert!(!ok && stdout.is_empty(), "read under `deny`: {stdout:?}");
+        assert_eq!(asked, 0, "a compiled deny asks nobody");
+    }
+    assert_eq!(
+        beside.0, "PLAIN",
+        "the file beside the target is not covered"
+    );
+    for (stdout, ok, asked) in escalated {
+        assert!(!ok && stdout.is_empty(), "read unasked: {stdout:?}");
+        assert_eq!(asked, 1);
+    }
+}
+
 /// **A denial the filter does not trap wakes nobody**, which is §2.2.1's whole
 /// argument for putting the write scope in the kernel (`F2.WS.11`).
 ///

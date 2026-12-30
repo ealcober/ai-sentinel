@@ -13,7 +13,8 @@
 #
 # An open is judged by its canonical path. Both variables are bound with their
 # symbolic links resolved, and a `deny` or `escalate` rule whose own path is a
-# link covers the directory it points to as well. An `allow` rule and an
+# link covers the directory it points to as well. So does what the links inside
+# a protected directory lead to when the session starts. An `allow` rule and an
 # `except` cover what they say and no more (`docs/26`).
 
 [session.defaults]

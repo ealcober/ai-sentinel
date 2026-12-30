@@ -374,7 +374,7 @@ or a new session in this distribution opened from Windows. A third option, the o
 **The order of work across the open plans is [`docs/25`](../25_plan_siguientes_pasos.md)** (2026-12-23),
 with the session's handoff in `docs/ai/handoff/06_reference-sensor-study.md`.
 
-**`docs/23` and `docs/24` study fourteen open projects against this plan (2026-12-23).** 54 points,
+**`docs/23` and `docs/24` study fourteen open projects against this plan (2026-12-23).** 55 points,
 none in F2's scope except the trap's own fixes: points 31, 32, 45–50, 52 and 53 are implemented, the rest
 `PENDIENTE`. The batch is measured, each against its prediction:
 - **M1, guest, 6.8: `GAP`.** An `io_uring` open reads a file in a session and the sensor records
@@ -399,8 +399,10 @@ none in F2's scope except the trap's own fixes: points 31, 32, 45–50, 52 and 5
   its parent is refused (point 54).
 - **`docs/26` implemented 2026-12-30, to be audited:** a trap-mode rule holds when the session renames or
   links the file (the filter refuses the five calls), when `--scope`, `${home}` or `--escalate` goes
-  through a symbolic link, and when the rule's own path is one. M8 has four new routes and passes.
-- **`cargo test --workspace`: 462 passed, 0 failed** (2026-12-30). The one red test, which expected
+  through a symbolic link, when the rule's own path is one, and when a file inside the protected
+  directory is one (point 5, `crates/aisme-agentd/src/links.rs`). M8 has four new routes and passes.
+- **`cargo test --workspace`: 467 passed, 0 failed** (2026-12-30). `a_killed_tail_loses_nothing` can
+  fail on a loaded machine (`docs/24` point 55, open). The one red test, which expected
   the sealed fixture's provenance to be empty, builds its own (`docs/24` point 50). The commit gate
   runs no tests, which is how it went unnoticed (`docs/24` point 51, open).
 

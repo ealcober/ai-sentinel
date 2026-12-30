@@ -28,7 +28,7 @@ closes, so an interrupted session resumes at the first step that is not done.
 | `docs/23` + `docs/24` | 10 `AUDITADO`, 45 `PENDIENTE` | amplify, in `docs/24`'s order |
 | `docs/26` | 5 `AUDITADO` | nothing |
 | `docs/27` | 6 `AUDITADO` | nothing |
-| `docs/28` | 2 `IMPLEMENTADO` | audit |
+| `docs/28` | 3 `AUDITADO` | nothing |
 
 ---
 

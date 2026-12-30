@@ -50,7 +50,7 @@ Each takes a skeleton of points to Challenge, Verification, Implementation, Test
 | [25_plan_siguientes_pasos.md](25_plan_siguientes_pasos.md) | The order of work across the open plans after the reference trace and the open-sensor study: its steps, each with the plan that holds its reasoning, its command or skill, and who runs it |
 | [26_plan_nombres_de_un_fichero.md](26_plan_nombres_de_un_fichero.md) | A trap-mode rule names a path and a file can have several: renames and hard links made by the session, rules the operator wrote through a symbolic link, and protected files that are links. Five points, audited |
 | [27_plan_quien_habla_por_una_sesion.md](27_plan_quien_habla_por_una_sesion.md) | A supervised program shares its supervisor's user: a session id registers once, only the registering connection asks, the policy generation comes from outside, requests are bounded, and a file name cannot write on the prompt or in the log viewer. Six points, audited |
-| [28_plan_quien_contesta_la_pregunta.md](28_plan_quien_contesta_la_pregunta.md) | What counts as the answer to a permission prompt: a key pressed after a silence with the question on the screen, and nothing the supervised program types itself. Two points, implemented |
+| [28_plan_quien_contesta_la_pregunta.md](28_plan_quien_contesta_la_pregunta.md) | What counts as the answer to a permission prompt: one key, alone, after a silence with the question on the screen. Three points, audited |
 
 There is no `13`. It was a stub superseded before it was ever committed, and the gap is the honest
 record of a file that never existed here.

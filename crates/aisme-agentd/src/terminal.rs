@@ -30,7 +30,9 @@ const fn verdict_of(key: u8) -> Option<Verdict> {
         // Allow once, this session, and always differ in the *grant* they
         // create, which is `F7`'s; at F2 all three permit this syscall and the
         // grant is recorded as not yet implemented rather than faked.
-        b'1' | b's' | b'S' | b'a' | b'A' => Some(Verdict::Allow),
+        // As the prompt shows them: a capital ends many of the sequences a
+        // terminal sends, and a capital *deny* is the only one that is safe.
+        b'1' | b's' | b'a' => Some(Verdict::Allow),
         _ => None,
     }
 }
@@ -69,6 +71,14 @@ pub struct TerminalAdjudicator {
 /// repeats (660 ms is X.Org's default), or that repeat would arrive as an
 /// answer, and shorter than reading the question takes.
 pub const SETTLE: Duration = Duration::from_millis(700);
+
+/// How long nothing may follow a key for it to be an answer (`docs/28` point 3).
+///
+/// A terminal sends more than keys, and always several bytes together: an arrow
+/// is `ESC [ A`, a mouse movement has digits in it, and so does the reply to a
+/// question about the cursor, which the program being asked about can put to the
+/// terminal. A word being typed goes on sooner than this too.
+const ALONE: Duration = Duration::from_millis(300);
 
 impl TerminalAdjudicator {
     /// One for a session.
@@ -123,13 +133,14 @@ impl TerminalAdjudicator {
         out
     }
 
-    /// Write the prompt and wait for one keystroke, within `budget`.
+    /// Write the prompt and wait for one keystroke, alone, within `budget`.
     ///
     /// Returns `None` when the budget ran out or the terminal could not be
     /// used — the caller then applies the channel's timeout default, which for
     /// the escalate class is `deny`.
     fn ask_the_terminal(&self, request: &Escalation, budget: Duration) -> Option<Verdict> {
         use std::io::{Read as _, Write as _};
+        use std::os::unix::fs::OpenOptionsExt as _;
 
         let tty = self.tty.as_ref()?;
         // Opened read-write: the prompt goes to the terminal itself, never to
@@ -142,6 +153,15 @@ impl TerminalAdjudicator {
             .ok()?;
         handle.write_all(Self::prompt(request).as_bytes()).ok()?;
         handle.flush().ok()?;
+        // The answer is read through a descriptor that never blocks: another
+        // process reading the same terminal can take what `poll` announced, and
+        // a read that then waited would outlast the budget. The prompt is not
+        // written through it, because a terminal busy with output would refuse it.
+        let mut keys = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(tty)
+            .ok()?;
 
         // One keystroke means one keystroke. A terminal is in canonical mode by
         // default and hands a reader nothing until a newline, so `[d] deny …`
@@ -152,55 +172,73 @@ impl TerminalAdjudicator {
         let _raw = RawMode::enter(&handle);
 
         let deadline = std::time::Instant::now() + budget;
-        if !settled(&mut handle, deadline) {
-            let _ = handle.write_all(b"\n(no answer within the budget)\n");
-            return None;
-        }
-        let mut key = [0u8; 1];
+        // Larger than a key, so that what came with one is seen with it.
+        let mut typed = [0u8; 256];
         loop {
-            let left = deadline.checked_duration_since(std::time::Instant::now())?;
-            if !wait_readable(&handle, left) {
+            // Every time, not once: the rest of a sequence that was not an answer
+            // is not one either.
+            if !settled(&mut keys, deadline)
+                || !wait_readable(
+                    &keys,
+                    deadline.saturating_duration_since(std::time::Instant::now()),
+                )
+            {
                 // The budget is enforced here and not by the caller, so a
                 // caller that forgot to time out still fails closed.
                 let _ = handle.write_all(b"\n(no answer within the budget)\n");
                 return None;
             }
-            match handle.read(&mut key) {
-                Ok(1) => {
-                    if let Some(verdict) = verdict_of(key[0]) {
-                        let _ = handle.write_all(b"\n");
-                        return Some(verdict);
+            match keys.read(&mut typed) {
+                Ok(0) => return None,
+                Ok(n) => {
+                    if let Some(verdict) = verdict_of(typed[0]) {
+                        if n == 1 && !wait_readable(&keys, ALONE) {
+                            let _ = handle.write_all(b"\n");
+                            return Some(verdict);
+                        }
                     }
-                    // Not one of the four: ask again rather than choose.
+                    // Not one of the four, or not alone: ask again rather than
+                    // choose.
                 }
                 // Interrupted for the same reason `wait_readable` can be, and
                 // with the same answer: resume, the deadline still bounds it.
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
-                _ => return None,
+                // Would block: another reader took it.
+                Err(e) if resumable(&e) => {}
+                Err(_) => return None,
             }
         }
     }
 }
 
+/// Whether a read that failed says nothing about the terminal: a signal arrived,
+/// or another process reading the same terminal was first.
+fn resumable(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind::{Interrupted, WouldBlock};
+    matches!(e.kind(), Interrupted | WouldBlock)
+}
+
 /// Discard what is typed until the keyboard has been silent for [`SETTLE`].
 ///
-/// `false` when that never happens before `deadline`, or the terminal is gone:
-/// the caller then denies.
+/// `false` when that does not happen before `deadline`, or the terminal cannot be
+/// read: the caller then denies.
 fn settled(handle: &mut std::fs::File, deadline: std::time::Instant) -> bool {
     use std::io::Read as _;
 
     let mut typed = [0u8; 256];
-    while std::time::Instant::now() < deadline {
-        if !wait_readable(handle, SETTLE) {
-            return true;
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        if !wait_readable(handle, SETTLE.min(left)) {
+            return left >= SETTLE;
         }
         match handle.read(&mut typed) {
             Ok(n) if n > 0 => {}
-            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if resumable(&e) => {}
             _ => return false,
         }
     }
-    false
 }
 
 /// A terminal put into raw mode for the life of the value, and restored when
@@ -426,10 +464,10 @@ mod tests {
         }
     }
 
-    /// Ask on `slave` while `keys` are typed into `master` every `every`, the
-    /// first time at once.
+    /// Ask on `slave` while `presses` are typed into `master` in turn, one every
+    /// `every`, the first at once.
     fn ask_while_typing(
-        keys: &[u8],
+        presses: &[&[u8]],
         every: std::time::Duration,
         budget: std::time::Duration,
     ) -> Verdict {
@@ -437,8 +475,11 @@ mod tests {
         let done = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|scope| {
             scope.spawn(|| {
-                while !done.load(std::sync::atomic::Ordering::Relaxed) {
-                    master.write_all(keys).unwrap();
+                for press in presses.iter().cycle() {
+                    if done.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    master.write_all(press).unwrap();
                     std::thread::sleep(every);
                 }
             });
@@ -451,10 +492,10 @@ mod tests {
 
     /// A person who reads the prompt and then types: each press comes after a
     /// silence longer than [`SETTLE`].
-    fn ask_a_person_who_types(keys: &[u8]) -> Verdict {
+    fn ask_a_person_who_types(presses: &[&[u8]]) -> Verdict {
         ask_while_typing(
-            keys,
-            SETTLE + std::time::Duration::from_millis(200),
+            presses,
+            SETTLE + super::ALONE,
             std::time::Duration::from_secs(10),
         )
     }
@@ -473,8 +514,88 @@ mod tests {
             let verdict = block_on(adjudicator.ask(&question(PermissionGroup::Credentials)));
             assert_eq!(verdict, Verdict::Deny, "{early:?} answered the prompt");
         }
-        let held = ask_while_typing(b"a", SETTLE / 10, SETTLE * 4);
+        let held = ask_while_typing(&[b"a"], SETTLE / 10, SETTLE * 4);
         assert_eq!(held, Verdict::Deny, "a key held down answered the prompt");
+    }
+
+    /// What a terminal sends that is not a key a person pressed as an answer: an
+    /// arrow, a mouse movement, its replies to a program's questions, a paste
+    /// (`docs/28` point 3). Each holds one of the four keys, and each comes after
+    /// a silence.
+    #[test]
+    fn a_key_that_does_not_come_alone_is_not_an_answer() {
+        std::thread::scope(|scope| {
+            for sent in [
+                &b"\x1b[A"[..],
+                b"\x1b[<35;11;5M",
+                b"\x1b[24;1R",
+                b"\x1b[?1;2c",
+                b"\x1b[200~a\x1b[201~",
+                b"1;2c",
+                b"and then",
+            ] {
+                scope.spawn(move || {
+                    let verdict = ask_while_typing(&[b"", sent], SETTLE + super::ALONE, SETTLE * 4);
+                    assert_eq!(verdict, Verdict::Deny, "{sent:?} answered the prompt");
+                });
+            }
+            // A word typed a key at a time, begun after a silence: its first
+            // letter is followed by another, and its last follows one.
+            scope.spawn(|| {
+                let mut word = vec![&b""[..]; 9];
+                word.extend([&b"a"[..], b"r", b"i", b"a"]);
+                let verdict = ask_while_typing(&word, super::ALONE / 3, SETTLE * 4);
+                assert_eq!(verdict, Verdict::Deny, "a word answered the prompt");
+            });
+        });
+    }
+
+    /// The prompt shows small letters, and a capital ends many of the sequences a
+    /// terminal sends (`docs/28` point 3).
+    #[test]
+    fn a_capital_allows_nothing() {
+        for key in b'A'..=b'Z' {
+            assert_ne!(super::verdict_of(key), Some(Verdict::Allow));
+        }
+    }
+
+    /// An agent with an interface of its own reads the terminal all the time, and
+    /// can take a key between `poll` and the read. The wait stays bounded.
+    #[test]
+    fn another_reader_does_not_hold_the_prompt_past_its_budget() {
+        use std::io::{Read as _, Write as _};
+        use std::time::Duration;
+
+        let budget = Duration::from_secs(2);
+        std::thread::scope(|scope| {
+            // Who reads first is a race, so it is run many times over.
+            for _ in 0..24 {
+                scope.spawn(move || {
+                    let (mut master, slave) = pty();
+                    let mut other = std::fs::File::open(&slave).unwrap();
+                    std::thread::spawn(move || {
+                        let mut taken = [0u8; 64];
+                        while other.read(&mut taken).is_ok_and(|n| n > 0) {}
+                    });
+                    // Typed for half the budget; closing the master three
+                    // budgets later ends a read that is still waiting.
+                    std::thread::spawn(move || {
+                        for _ in 0..50 {
+                            master.write_all(b"x").unwrap();
+                            std::thread::sleep(budget / 100);
+                        }
+                        std::thread::sleep(budget * 3);
+                    });
+                    let started = std::time::Instant::now();
+                    let mut adjudicator =
+                        TerminalAdjudicator::new(Some(slave), None).with_budget(budget);
+                    let verdict =
+                        block_on(adjudicator.ask(&question(PermissionGroup::Credentials)));
+                    assert_eq!(verdict, Verdict::Deny);
+                    assert!(started.elapsed() < budget * 2, "{:?}", started.elapsed());
+                });
+            }
+        });
     }
 
     /// Each of §7.3's four answers, typed into a real terminal.
@@ -486,7 +607,7 @@ mod tests {
             (b's', Verdict::Allow),
             (b'a', Verdict::Allow),
         ] {
-            let verdict = ask_a_person_who_types(&[key]);
+            let verdict = ask_a_person_who_types(&[&[key]]);
             assert_eq!(verdict, expected, "key {}", key as char);
         }
     }
@@ -496,7 +617,7 @@ mod tests {
     fn a_key_that_is_not_an_answer_is_not_one() {
         // Noise, then the real answer, typed after the prompt with raw mode
         // already on.
-        let verdict = ask_a_person_who_types(b"xq1");
+        let verdict = ask_a_person_who_types(&[b"x", b"q", b"1"]);
         assert_eq!(
             verdict,
             Verdict::Allow,

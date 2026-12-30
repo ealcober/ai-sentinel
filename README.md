@@ -58,7 +58,7 @@ syscall answered by the supervisor with a validated descriptor at **46.6 µs** p
 in-kernel deny costs **19× less** than the supervised round trip — which is the whole architectural
 argument, in figures. Reproduce with `cargo xtask bench-t0 --syscalls 100000`.
 
-**485 tests pass and the local gate is green** at the time of writing — `cargo test --workspace` and
+**488 tests pass and the local gate is green** at the time of writing — `cargo test --workspace` and
 `cargo xtask gate --level commit`. There is **no hosted CI**: every gate runs on your machine
 (`I-27`), which is a deliberate constraint and not an omission.
 
@@ -206,8 +206,10 @@ aisme-forensicd --tail ~/.local/state/aisme/wal         # follows the log; resum
 
 When a rule escalates, the question appears **in the agent's own terminal** with four answers —
 deny, allow once, allow for this session, always — and the held system call waits for it.
-A key counts once the terminal has been silent for 0.7 s with the question on the screen, so what was
-typed before it answers nothing; ten seconds without an answer is a denial.
+A key counts once the terminal has been silent for 0.7 s with the question on the screen, and only if
+nothing follows it for 0.3 s. What was typed before it, a word, an arrow or a mouse movement answers
+nothing; ten seconds without an answer is a denial. The program shares that terminal, so put a file no
+session may read under `deny`, not `escalate`.
 
 ## The problem
 

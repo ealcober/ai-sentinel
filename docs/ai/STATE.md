@@ -408,11 +408,12 @@ none in F2's scope except the trap's own fixes: points 31, 32, 45–50, 52 and 5
 - **`docs/22` points 35, 36, 37, 40, 41, 42 and 44 implemented 2026-12-30.** Pseudo-terminals work in
   any scope, `rec.sh start` refuses the sensor on a sealed fixture and a second daemon, `seal-trace`
   reseals only with a higher `--version`, and the recorder attributes only what the tool's shell did.
-  Owed, in a guest: the attribution scenario, and its canary with a one-page ring (point 36).
-- **`docs/28` implemented 2026-12-30:** the permission prompt takes a key only after 700 ms of silence
-  with the question on the screen, and the trap filter refuses `TIOCSTI` and `TIOCLINUX`. M8 has the two
-  routes and passes.
-- **`cargo test --workspace`: 485 passed, 0 failed** (2026-12-30). `a_killed_tail_loses_nothing` can
+  In a guest, 2026-12-30: `attribution: PASS`, 4 011 of 4 011 opens and 0 dropped; the canary with a
+  one-page ring gives `attribution: FAIL - 289 dropped` (point 36).
+- **`docs/28` audited and sealed 2026-12-30:** the permission prompt takes one key, alone: 700 ms of
+  silence before it with the question on the screen, and 300 ms after. The trap filter refuses `TIOCSTI`
+  and `TIOCLINUX`. M8 has the two routes and passes.
+- **`cargo test --workspace`: 488 passed, 0 failed** (2026-12-30). `a_killed_tail_loses_nothing` can
   fail on a loaded machine (`docs/24` point 55, open). The one red test, which expected
   the sealed fixture's provenance to be empty, builds its own (`docs/24` point 50). The commit gate
   runs no tests, which is how it went unnoticed (`docs/24` point 51, open).

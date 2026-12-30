@@ -8,8 +8,11 @@
 //! for it — `declareToolCall` carries the intent while the sensor records the
 //! actions, and an action belongs to the declaration made by a process in its
 //! own **ancestry** — or, when exactly one call is in flight, to that call, if
-//! the action descends from the **agent** that spawns the hooks and was born in
-//! the call (`docs/22` point 28). The agent is found from the declarers' lineage
+//! the action descends from an **agent** child that was born in the call
+//! (`docs/22` point 28) and whose subtree sourced the agent's tool shell
+//! snapshot (for Claude Code, `~/.claude/shell-snapshots/`); a child born in a
+//! call without it is a helper of the agent's own, counted as unconfirmed
+//! (point 40). The agent is found from the declarers' lineage
 //! (Claude Code runs each hook through `sh -c`), and its own actions and those
 //! of children born before the call are counted and never attributed.
 //!
@@ -43,6 +46,15 @@ use crate::trace::{Action, Entry, Summary, Trace};
 /// the conservative direction — an unattributed action is visible, while a
 /// wrongly attributed one is not.
 const MAX_ANCESTRY: usize = 64;
+
+/// What the agent's tool shell opens and its own helpers do not (`docs/22`
+/// point 40): Claude Code's Bash tool sources a snapshot from this directory
+/// before each command.
+///
+// ponytail: one agent's marker. Another agent needs its own, and if Claude Code
+// moves the directory `attributed` falls to 0 and `seal-trace` refuses, so the
+// failure is loud.
+const TOOL_SHELL_MARKER: &str = "/.claude/shell-snapshots/";
 
 /// What a recording recovered, and what it could not use.
 pub struct Recorded {
@@ -83,6 +95,9 @@ pub struct Recorded {
     /// Actions of agent children born before the call in flight, inside
     /// `unattributed` (`docs/22` point 28).
     pub background: u32,
+    /// Actions, during a call, of agent children that never sourced the tool's
+    /// shell snapshot, inside `unattributed` (`docs/22` point 40).
+    pub unconfirmed: u32,
 }
 
 /// The process that spawns the hooks: the deepest common ancestor of every
@@ -219,6 +234,10 @@ enum Attribution {
     /// server started at launch (an MCP server, `docs/22` point 28), whose own
     /// work cannot be told apart from the work a call asked of it.
     Background,
+    /// An agent child acting during a call with no evidence of being the
+    /// tool's: nothing in its subtree opened [`TOOL_SHELL_MARKER`] (`docs/22`
+    /// point 40). Claude Code's own `git` queries are the measured case.
+    Unconfirmed,
     /// More than one tool call was in flight, so **which** of them caused this
     /// action is not knowable from the recording.
     ///
@@ -344,7 +363,6 @@ pub fn from_events(events: &[RawEvent]) -> Recorded {
     // the agent — the hook shells (`docs/22` point 28).
     let agent = agent_of(&declarers, &parents);
     let harness_procs = harness_of(&declarers, &parents, agent);
-    let birth = births(events, &parents);
 
     let origin = events.iter().map(|e| e.ts_ns).min().unwrap_or(0);
     let mut trace = Trace {
@@ -358,7 +376,8 @@ pub fn from_events(events: &[RawEvent]) -> Recorded {
         declarations: &declarations,
         in_flight: &in_flight,
         agent,
-        birth: &birth,
+        birth: births(events, &parents),
+        confirmed: confirmed_children(events, &parents, agent),
     };
 
     for event in events {
@@ -426,6 +445,7 @@ pub fn from_events(events: &[RawEvent]) -> Recorded {
         harness: tally.harness,
         agent: tally.agent,
         background: tally.background,
+        unconfirmed: tally.unconfirmed,
     }
 }
 
@@ -437,6 +457,7 @@ struct Tally {
     harness: u32,
     agent: u32,
     background: u32,
+    unconfirmed: u32,
 }
 
 impl Tally {
@@ -460,6 +481,10 @@ impl Tally {
             Attribution::Background => {
                 self.unattributed += 1;
                 self.background += 1;
+            }
+            Attribution::Unconfirmed => {
+                self.unattributed += 1;
+                self.unconfirmed += 1;
             }
         }
         0
@@ -523,11 +548,55 @@ struct Known<'a> {
     /// The process that spawns the hooks (`agent_of`), when any declared.
     agent: Option<u32>,
     /// Each process's birth (`births`).
-    birth: &'a BTreeMap<u32, u64>,
+    birth: BTreeMap<u32, u64>,
+    /// The agent's children whose subtree opened [`TOOL_SHELL_MARKER`].
+    confirmed: BTreeSet<u32>,
+}
+
+/// Whether this event opens the tool shell's snapshot.
+fn opens_tool_marker(event: &RawEvent) -> bool {
+    if event.kind.decode() != Ok(EventKind::FileOpen) {
+        return false;
+    }
+    let Some(Payload::File(file)) = event.payload() else {
+        return false;
+    };
+    let len = usize::from(file.path_len).min(file.path.len());
+    String::from_utf8_lossy(&file.path[..len]).contains(TOOL_SHELL_MARKER)
+}
+
+/// The agent's children whose subtree sourced the tool's shell snapshot.
+///
+/// Collected before any attribution, because the snapshot is sourced after the
+/// child's first opens (its loader's), and those are the tool's too.
+fn confirmed_children(
+    events: &[RawEvent],
+    parents: &BTreeMap<u32, u32>,
+    agent: Option<u32>,
+) -> BTreeSet<u32> {
+    events
+        .iter()
+        .filter(|event| opens_tool_marker(event))
+        .filter_map(|event| agent_child(event.tgid, parents, agent?))
+        .collect()
+}
+
+/// The agent's child that `tgid` is or descends from, or `None` when it is not
+/// under the agent.
+fn agent_child(tgid: u32, parents: &BTreeMap<u32, u32>, agent: u32) -> Option<u32> {
+    let mut child = tgid;
+    for _ in 0..MAX_ANCESTRY {
+        match parents.get(&child) {
+            Some(&next) if next == agent => return Some(child),
+            Some(&next) if next != 0 && next != child => child = next,
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// Who caused this action: a declaration, nobody, more than one, the agent
-/// itself, or a background child.
+/// itself, a background child, or one with no evidence of being the tool's.
 ///
 /// **An ancestor's own declaration is exact, whatever else is running.** A
 /// process that declares and then forks contains the action in its subtree, and
@@ -541,7 +610,9 @@ struct Known<'a> {
 /// candidate is chosen, since picking the most recent would be a guess that
 /// agrees with the correlator being measured. The agent's own actions, and those
 /// of an agent child born before the call started, are counted apart and never
-/// attributed: a ground truth does not guess.
+/// attributed: a ground truth does not guess. Neither are those of a child that
+/// never sourced the tool's shell snapshot, with one call in flight or several
+/// (`docs/22` point 40).
 fn attribute(event: &RawEvent, known: &Known<'_>) -> Attribution {
     let parents = known.parents;
     let mut current = event.tgid;
@@ -573,26 +644,16 @@ fn attribute(event: &RawEvent, known: &Known<'_>) -> Attribution {
         return Attribution::Agent;
     }
     // The agent's child this action descends from.
-    let mut child = event.tgid;
-    let mut under_agent = false;
-    for _ in 0..MAX_ANCESTRY {
-        match parents.get(&child) {
-            Some(&next) if next == agent => {
-                under_agent = true;
-                break;
-            }
-            Some(&next) if next != 0 && next != child => child = next,
-            _ => break,
-        }
-    }
-    if !under_agent {
+    let Some(child) = agent_child(event.tgid, parents, agent) else {
         return Attribution::Unexplained;
-    }
+    };
+    let confirmed = known.confirmed.contains(&child);
     match known.in_flight.at(event.ts_ns) {
         // Nothing was running: the declarations had all ended, so this action
         // belongs to no tool call.
         Flight::Idle => Attribution::Unexplained,
-        Flight::Several => Attribution::Ambiguous,
+        Flight::Several if confirmed => Attribution::Ambiguous,
+        Flight::Several => Attribution::Unconfirmed,
         // One untangled call: the most recent start is the one running.
         Flight::One => {
             let Some(call) = known
@@ -604,10 +665,14 @@ fn attribute(event: &RawEvent, known: &Known<'_>) -> Attribution {
                 return Attribution::Unexplained;
             };
             let born = known.birth.get(&child).copied().unwrap_or(0);
-            if born >= call.ts_ns {
+            // Birth first: a server started before the call is background, and
+            // it never sources the snapshot either.
+            if born < call.ts_ns {
+                Attribution::Background
+            } else if confirmed {
                 Attribution::Token(call.token)
             } else {
-                Attribution::Background
+                Attribution::Unconfirmed
             }
         }
     }
@@ -756,6 +821,9 @@ mod tests {
     use crate::trace::{self, Action};
     use aisme_ebpf_common::{EventKind, FilePayload, Outcome, Payload, RawEvent};
 
+    /// What the tool's shell opens and a helper does not (`docs/22` point 40).
+    const SNAPSHOT: &str = "/home/u/.claude/shell-snapshots/s.sh";
+
     /// A declaration, as `agentd` records one.
     fn declaration(tgid: u32, ppid: u32, ts_ns: u64, toolcall_id: u64) -> RawEvent {
         let mut event = RawEvent::ZERO;
@@ -818,7 +886,7 @@ mod tests {
         // cat 103 (child of 102), whose open is the action.
         let events = vec![
             declaration(101, 100, 1_000_000, 4),
-            open(102, 100, 1_100_000, "/bin/sh"),
+            open(102, 100, 1_100_000, SNAPSHOT),
             open(103, 102, 1_200_000, "/etc/hostname"),
             ended(104, 100, 1_300_000, 4),
         ];
@@ -850,7 +918,7 @@ mod tests {
     #[test]
     fn entries_are_in_time_order_even_when_the_wal_is_not() {
         let events = vec![
-            open(120, 100, 12_000, "/tool"),
+            open(120, 100, 12_000, SNAPSHOT),
             declaration(101, 100, 10_000, 7),
             ended(102, 100, 20_000, 7),
         ];
@@ -887,6 +955,7 @@ mod tests {
         let events = vec![
             open(110, 100, 9_000, "/bin/sh"),
             declaration(111, 110, 10_000, 7),
+            open(120, 100, 11_000, SNAPSHOT),
             open(120, 100, 12_000, "/etc/hostname"),
             open(121, 120, 13_000, "/usr/lib/a.so"),
             open(112, 100, 19_000, "/bin/sh"),
@@ -923,7 +992,7 @@ mod tests {
             open(130, 100, 5_000, "/srv/start"),
             declaration(101, 100, 10_000, 7),
             open(130, 100, 15_000, "/srv/during"),
-            open(120, 100, 16_000, "/tool"),
+            open(120, 100, 16_000, SNAPSHOT),
             ended(102, 100, 20_000, 7),
         ];
         let recorded = from_events(&events);
@@ -938,6 +1007,61 @@ mod tests {
         assert_eq!(tokens[0], 0, "before any call: unexplained");
         assert_eq!(tokens[2], 0, "the server during the call: background");
         assert_ne!(tokens[3], 0, "the tool born in the call");
+    }
+
+    /// **A helper the agent spawns during a call is not the call's** (`docs/22`
+    /// point 40): it never sources the tool's shell snapshot. The tool's opens
+    /// before the snapshot, its loader's, are still the call's.
+    #[test]
+    fn a_child_born_during_a_call_without_the_tool_marker_is_unconfirmed() {
+        let events = vec![
+            declaration(101, 100, 10_000, 7),
+            open(120, 100, 11_000, "/lib/libc.so.6"),
+            open(120, 100, 12_000, SNAPSHOT),
+            open(130, 100, 13_000, "/repo/.git/HEAD"),
+            open(131, 130, 14_000, "/repo/.git/config"),
+            ended(102, 100, 20_000, 7),
+        ];
+        let recorded = from_events(&events);
+        let call = token_for(101, 10_000, 7);
+        let tokens: Vec<u64> = recorded
+            .trace
+            .entries
+            .iter()
+            .map(|e| e.correlation_token)
+            .collect();
+        assert_eq!(tokens, vec![call, call, call, 0, 0]);
+        assert_eq!((recorded.unconfirmed, recorded.unattributed), (2, 2));
+        assert_eq!(recorded.background, 0);
+    }
+
+    /// With several calls in flight only a tool shell is ambiguous: a helper is
+    /// no call's, whichever were running (`docs/22` point 40).
+    #[test]
+    fn a_helper_beside_two_calls_is_unconfirmed_and_not_ambiguous() {
+        let events = vec![
+            declaration(101, 100, 10_000, 7),
+            declaration(102, 100, 11_000, 9),
+            open(103, 100, 20_000, SNAPSHOT),
+            open(130, 100, 21_000, "/repo/.git/HEAD"),
+        ];
+        let recorded = from_events(&events);
+        assert_eq!((recorded.ambiguous, recorded.unconfirmed), (1, 1));
+    }
+
+    /// The snapshot sourced by the tool shell's child confirms the shell, and
+    /// every process under it (`docs/22` point 40).
+    #[test]
+    fn the_marker_in_a_grandchild_confirms_its_agent_child() {
+        let events = vec![
+            declaration(101, 100, 10_000, 7),
+            open(120, 100, 12_000, "/bin/sh"),
+            open(121, 120, 13_000, SNAPSHOT),
+            open(122, 120, 14_000, "/etc/hostname"),
+            ended(102, 100, 20_000, 7),
+        ];
+        let recorded = from_events(&events);
+        assert_eq!((recorded.unconfirmed, recorded.unattributed), (0, 0));
     }
 
     /// **The agent's own action is the agent's** (`docs/22` point 28): an
@@ -985,7 +1109,7 @@ mod tests {
     fn an_unknown_parent_does_not_erase_a_known_one() {
         let events = vec![
             declaration(101, 100, 1_000_000, 4),
-            open(102, 100, 1_100_000, "/bin/sh"),
+            open(102, 100, 1_100_000, SNAPSHOT),
             open(103, 102, 1_200_000, "/etc/hostname"),
             open(103, 0, 1_250_000, "/etc/passwd"),
             ended(104, 100, 1_300_000, 4),
@@ -1014,7 +1138,7 @@ mod tests {
         let events = vec![
             // agent 100, hook 101 (child of 100), tool 102 (child of 100).
             declaration(101, 100, 10_000, 7),
-            open(102, 100, 20_000, "/a"),
+            open(102, 100, 20_000, SNAPSHOT),
             ended(103, 100, 30_000, 7),
         ];
         let recorded = from_events(&events);
@@ -1048,8 +1172,8 @@ mod tests {
         let events = vec![
             declaration(101, 100, 10_000, 7),
             declaration(102, 100, 11_000, 9),
-            // A process the agent spawned while both were running.
-            open(103, 100, 20_000, "/a"),
+            // A tool shell the agent spawned while both were running.
+            open(103, 100, 20_000, SNAPSHOT),
         ];
         let recorded = from_events(&events);
 
@@ -1087,7 +1211,7 @@ mod tests {
             declaration(101, 100, 10_000, 7),
             ended(101, 100, 11_000, 7),
             declaration(102, 100, 12_000, 9),
-            open(103, 100, 13_000, "/a"),
+            open(103, 100, 13_000, SNAPSHOT),
             ended(102, 100, 14_000, 9),
         ];
         let recorded = from_events(&events);
@@ -1135,7 +1259,7 @@ mod tests {
             declaration(101, 100, 10_000, 7),
             // An end for a call this recording never saw begin.
             ended(199, 100, 11_000, 12_345),
-            open(103, 100, 12_000, "/a"),
+            open(103, 100, 12_000, SNAPSHOT),
         ];
         let recorded = from_events(&events);
         let actions: Vec<u64> = recorded

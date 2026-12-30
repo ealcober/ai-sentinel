@@ -2241,7 +2241,12 @@ reports 2 passed, and `cargo xtask verify-docs` PASS.
 
 ## Point 35 — `docs/21`'s states lag what was done, and its blocker is measured
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented 2026-12-30.** `a_pseudo_terminal_can_be_allocated_and_the_scope_still_denies` and
+`the_non_storage_devices_stay_writable_and_the_scope_still_denies` pass. In a narrow scope,
+`pty.openpty()` prints `PTY_OK`; at `cdabfd7` it fails with `out of pty devices`. Every `docs/21` point
+is `IMPLEMENTADO`. Admitting pseudo-terminals changes what `rec.sh smoke` can use as a control: point 44.
 
 **Done in this run:**
 - `docs/21` point 4 is `AMPLIADO`, with the measurement (in the ampliación run).
@@ -2341,7 +2346,11 @@ for the README's config remedy.
 
 ## Point 36 — The guest burst does not stress the ring
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented 2026-12-30.** The scenario names each failed condition; the block was run on the host with
+three sets of values, and its three lines name what each lacks. The guest run and the canary of section 3
+are the owner's, after the commit.
 
 **Emerged from point 4's run 7, not implemented.** Point 29's burst
 (`find /usr/lib -xdev -type f -name '*.so*' … | head -z -n 20000 | xargs … cat`) produced 4 010 tool
@@ -2405,7 +2414,12 @@ failing with a one-page ring (this point). CHANGELOG: none; it is a test.
 
 ## Point 37 — `rec.sh start` does not see a running daemon
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented 2026-12-30.** `selftest.sh` prints three `ok` and `selftest: PASS`. Two differences from
+section 3: `HOME` is scratch as well, because a `rec.sh` that ignored `SETTINGS` would edit the real
+settings file, which is what section 4's reversal would have run; and the build adds
+`aisme-forensicd`, which `stop` runs.
 
 **Emerged during attempt 5, not implemented.** A second `start` while the daemon was running said
 `wal already holds a recording` and printed the command that moves the WAL aside. Run, that
@@ -2526,7 +2540,20 @@ seal`: 7 passed. `verify-docs`: PASS.
 - the manifest holds the agent, model, commit, duration and counts.
 ## Point 40 — The in-flight rule can credit a call with a helper the agent spawns during it
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented 2026-12-30.** Read-only over attempt 5's WAL, the rule gives 13 383 attributed, 7 828
+ambiguous, 44 305 unattributed, 1 526 of them unconfirmed, and 2 background: the prediction, exactly.
+Three differences from section 3:
+- **The marker is asked after the birth, not before the in-flight match.** A server started before the
+  call never sources the snapshot either, so asking first would count it as unconfirmed, leave
+  `background` at 0, and fail the scenario. The prediction's 1 526 already counted only children born
+  in a call. With several calls in flight, a child without the marker is unconfirmed.
+- `agent_child` takes the parent map and the agent, because `confirmed` is built with it before `Known`
+  exists. A third test covers a helper beside two calls.
+- The scenario's snapshot is under its own work directory, so it does not depend on the guest's `HOME`.
+
+The guest run is the owner's, after the commit.
 
 **Emerged while reading attempt 5's attribution before committing the fixture.** Point 28's rule
 gives an action to the single in-flight call when the agent's child it descends from was born at or
@@ -2685,7 +2712,10 @@ Nothing else changes.
 
 ## Point 41 — `rec.sh` still loads the sensor on the host after ADR-14 is spent
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented 2026-12-30.** `selftest.sh`'s first check prints `ok`: exit 1, ADR-14 named, `sudo` not
+reached and the settings unchanged.
 
 **1. Challenge.**
 - ADR-14 is spent (its status line), and says *"No attempt 6. A further failure needs a new ADR"*.
@@ -2721,7 +2751,13 @@ refusal and its reason. ADR-14: no change, the script now enforces what it says.
 
 ## Point 42 — `seal-trace` writes version 1.0.0 whatever the fixture held
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented 2026-12-30.** `cargo test -p xtask seal`: 9 passed. Two differences from section 3:
+- **`--out` writes its manifest template with `entry_count = 0`.** The template is the fixture's own
+  manifest, which is sealed, so a first seal into an empty directory would have been refused.
+- A manifest with no `entry_count` is refused, since an absent count is not a zero. `Meta` holds the
+  version as three numbers.
 
 **1. Challenge.**
 - `seal` writes `("version", string("1.0.0"))` unconditionally (`xtask/src/seal.rs:276`), and
@@ -2798,6 +2834,45 @@ the session.
 - **To amplify:** the cause, which the next session can measure in a guest by interrupting a call
   with Esc and stopping the daemon with a call in flight. Then the remedy, which at minimum is an
   `unclosed: N` line in the recorder's summary and the manifest.
+
+## Point 44 — The smoke run's control expects a pseudo-terminal to be refused
+
+**Estado:** IMPLEMENTADO
+
+**Emerged 2026-12-30 while implementing point 35, and it blocks that point.** `rec.sh smoke` runs three
+writes under `/`, where all must pass, and under the discarded set, where none may. One of the three
+allocates a pseudo-terminal, which every scope admits since point 35.
+
+**1. Challenge.** Left as it was, `smoke` prints `SMOKE FAIL` with nothing wrong. Removing the
+pseudo-terminal from the writes would lose a check of ADR-11's Decision 3 under `/`. It stays there,
+and the control counts the other two.
+- **Harm today:** none; the ADR is spent, and `smoke` loads no sensor. **Bias:** conservative.
+  **Falsified by:** the control printing `COMM_OK` or `HOME_RENAME_OK`.
+
+**2. Verification.** Safe: the control can still fail, with two writes a narrow scope refuses.
+
+**3. Implementation.** `tools/reference-recording/rec.sh`, `smoke`: the control's count matches
+`(COMM|RENAME)_OK`, and its comment and message say what is expected.
+
+**4. Tests.** The three writes, run by hand on the host with this tree's `aisme run`, no sensor: under
+`--scope /`, `PTY_OK COMM_OK HOME_RENAME_OK`; under two narrow scopes, `PTY_OK` alone. The phase
+itself also asks Claude for one word, so it was not run.
+
+**5. Documentation.** `tools/reference-recording/README.md`, the `smoke` row.
+
+## Point 45 — A `start` that fails after installing the hook leaves it installed
+
+**Estado:** PENDIENTE
+
+**Emerged 2026-12-30 from point 37's reversal, not implemented.** `rec.sh start` installs the hook, and
+then `sudo` can be refused or the daemon can fail to serve. Both exit before `daemon-up` is written, so
+`stop` answers `nothing was started` and the hook stays in the settings file; the next `start` refuses
+because the file already has hooks.
+- **Harm today:** a path, in the owner's own settings; the backup is in `$REC/settings.before.json`.
+  **Bias:** none on a recording, which does not begin. **Falsified by:** a refused `start` that leaves
+  the settings as they were.
+- **Direction:** install the hook after the daemon serves, and check it in `selftest.sh` with its fake
+  `sudo`.
 
 ## Order and measurements
 

@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # The F0.ASSET.02 reference recording, docs/20 point 9: ADR-11's mechanism (--scope /, the smoke
 # run), and the one further recording ADR-14 permits on three conditions (docs/22 point 31).
+# ADR-14 is spent (2026-12-22): `start` refuses the sensor once the fixture is sealed; SENSOR=0 dry
+# runs remain.
 # Run as the USER, one phase at a time:
 #
 #   bash rec.sh pin            build at HEAD and copy the binaries aside, hashed
@@ -19,12 +21,12 @@
 set -u
 # The repository this script lives in, whatever the clone is called or wherever it sits.
 REPO="$(git -C "$(dirname "$(readlink -f "$0")")" rev-parse --show-toplevel)" || { echo "not inside the repository" >&2; exit 2; }
-# REC, BIN, SENSOR and SESSION_CMD are overridable for a dry run: SENSOR=0 starts the daemon
+# REC, BIN, SETTINGS, SENSOR and SESSION_CMD are overridable for a dry run: SENSOR=0 starts the daemon
 # as the user with no sensor and no sudo; SESSION_CMD replaces the interactive claude.
 REC="${REC:-$HOME/.local/share/aisme-rec}"
 BIN="${BIN:-$REC/bin}"
 SENSOR="${SENSOR:-1}"
-SETTINGS="$HOME/.claude/settings.json"
+SETTINGS="${SETTINGS:-$HOME/.claude/settings.json}"
 # ADR-11 Decision 2: Landlock loaded, admitting every write the owner's permissions admit.
 SCOPES=(--scope /)
 OLD_SCOPES=(--scope "$REPO" --scope "$HOME/.claude" --scope "$HOME/.claude.json" --scope /tmp)
@@ -50,17 +52,18 @@ smoke)
   # No daemon: AISME_AGENTD_SOCKET is removed rather than pointed at nothing, because
   # a named socket makes registration mandatory (docs/22 point 5).
   # ADR-11 Decision 3: three writes that failed in the discarded attempt. Under / all three
-  # must pass; under the discarded set none may, or the check cannot fail and proves nothing.
+  # must pass; under the discarded set the last two may not, or the check cannot fail and proves
+  # nothing. A pseudo-terminal is admitted by every scope (docs/21 point 5), so it is no control.
   W='python3 -c "import pty; pty.openpty(); print(\"PTY_OK\")" 2>/dev/null;
      echo aisme > /proc/self/comm 2>/dev/null && echo COMM_OK;
      t=$HOME/.aisme-smoke.$$; echo x > $t 2>/dev/null && mv $t $HOME/.aisme-smoke && rm $HOME/.aisme-smoke && echo HOME_RENAME_OK'
   echo "--- under ${SCOPES[*]} (expect PTY_OK COMM_OK HOME_RENAME_OK)"
   A=$(env -u AISME_AGENTD_SOCKET "$BIN/aisme" run "${SCOPES[@]}" -- sh -c "$W" 2>/dev/null); echo "$A"
-  echo "--- control, the discarded set (expect none of the three)"
+  echo "--- control, the discarded set (expect PTY_OK alone)"
   B=$(env -u AISME_AGENTD_SOCKET "$BIN/aisme" run "${OLD_SCOPES[@]}" -- sh -c "$W" 2>/dev/null); echo "${B:-<nothing>}"
   rm -f "$HOME"/.aisme-smoke*
   # Count the markers, not the output: aisme run prints its banner on stdout (run.rs:489, :520).
-  if [ "$(echo "$A" | grep -c _OK)" = 3 ] && [ "$(echo "$B" | grep -c _OK)" = 0 ]; then echo "SMOKE PASS"; else echo "SMOKE FAIL: the re-record waits (ADR-11)"; SMOKE_FAILED=1; fi
+  if [ "$(echo "$A" | grep -c _OK)" = 3 ] && [ "$(echo "$B" | grep -cE '(COMM|RENAME)_OK')" = 0 ]; then echo "SMOKE PASS"; else echo "SMOKE FAIL: the re-record waits (ADR-11)"; SMOKE_FAILED=1; fi
   echo "--- claude, one short prompt under ${SCOPES[*]}"
   env -u AISME_AGENTD_SOCKET "$BIN/aisme" run "${SCOPES[@]}" -- \
     sh -c "cd \"$REPO\" && claude -p 'Reply with the single word OK' && echo CLAUDE_OK" 2>&1 | tail -2
@@ -68,11 +71,25 @@ smoke)
   ;;
 start)
   [ -x "$BIN/aisme" ] || die "run pin first"
+  # The exception to I-12 is spent once its recording is sealed (docs/22 point 41). An
+  # unreadable count is not a zero: it refuses too.
+  if [ "$SENSOR" = 1 ]; then
+    SEALED=$(sed -n 's/^entry_count = \([0-9]*\).*/\1/p' "$REPO/tests/fixtures/reference-trace/manifest.toml")
+    [ -n "$SEALED" ] || die "cannot read the fixture's entry_count; not loading the sensor"
+    [ "$SEALED" -eq 0 ] || die "the reference trace is sealed and ADR-14 is spent: a further host sensor load needs a new ADR (I-12). SENSOR=0 runs without the sensor."
+  fi
+  # Before the wal check, whose advice is to move the WAL: under a live daemon that is the
+  # recording being written (docs/22 point 37).
+  if [ -f "$REC/daemon-up" ]; then
+    LIVE=$(pgrep -f "$REC/a.sock" | head -1)
+    [ -n "$LIVE" ] && die "a daemon is already recording into $REC/wal (pid $LIVE): run bash $0 session, or bash $0 stop"
+    die "$REC/daemon-up is left by a daemon that is gone, and the hook may still be installed: run bash $0 stop"
+  fi
   # An earlier attempt is moved aside, never overwritten: attempts 1-4 are kept as
   # discarded-N on this machine (docs/22 points 11 and 32).
   if [ -d "$REC/wal" ] && [ -n "$(ls -A "$REC/wal" 2>/dev/null)" ]; then
     N=1; while [ -e "$REC/discarded-$N" ]; do N=$((N + 1)); done
-    die "$REC/wal already holds a recording, and ADR-14 permits one more. Move it aside first:
+    die "$REC/wal already holds a recording. Move it aside first:
   mkdir \"$REC/discarded-$N\" && mv \"$REC\"/{wal,wal.txt,agentd.log,started,stopped,settings.before.json} \"$REC/discarded-$N/\" 2>/dev/null; rm -f \"$REC/a.sock\""
   fi
   [ -f "$SETTINGS" ] || die "$SETTINGS not found"
@@ -166,5 +183,5 @@ seal)
   cd "$REPO" && cargo xtask seal-trace "$REC/wal" --agent "$AGENT" --model "$MODEL" \
       --wallclock "$WALL" --commit "$(cat "$REC/commit")"
   ;;
-*) sed -n "2,13p" "$0"; exit 2 ;;
+*) sed -n "2,15p" "$0"; exit 2 ;;
 esac

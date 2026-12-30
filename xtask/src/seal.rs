@@ -27,6 +27,21 @@ pub(crate) struct Meta {
     pub(crate) model: String,
     pub(crate) commit: String,
     pub(crate) wallclock_seconds: u64,
+    /// The version to seal as. A first seal may leave it out and is 1.0.0; a
+    /// sealed directory takes only one above its own (`docs/22` point 42).
+    pub(crate) version: Option<Version>,
+}
+
+/// `major.minor.patch`, ordered as a version is.
+type Version = (u64, u64, u64);
+
+/// Exactly three dot-separated numbers, or `None`.
+fn version_of(text: &str) -> Option<Version> {
+    let mut parts = text.split('.').map(str::parse);
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(Ok(major)), Some(Ok(minor)), Some(Ok(patch)), None) => Some((major, minor, patch)),
+        _ => None,
+    }
 }
 
 /// The three counts the correlation gate scores against (plan `:1370`).
@@ -37,7 +52,7 @@ pub(crate) struct Counts {
     pub(crate) unattributed: u32,
 }
 
-/// `cargo xtask seal-trace <wal-dir> --agent <a> --model <m> --wallclock <s> [--commit <sha>] [--out <dir>]`.
+/// `cargo xtask seal-trace <wal-dir> --agent <a> --model <m> --wallclock <s> [--commit <sha>] [--version <x.y.z>] [--out <dir>]`.
 pub(crate) fn run(args: &[&str]) -> u8 {
     let (wal, meta, out) = match parse(args) {
         Ok(parsed) => parsed,
@@ -92,7 +107,8 @@ pub(crate) fn run(args: &[&str]) -> u8 {
 
 fn parse(args: &[&str]) -> Result<(String, Meta, Option<String>), String> {
     const USAGE: &str = "usage: cargo xtask seal-trace <wal-dir> --agent <name and version> \
-                         --model <model> --wallclock <seconds> [--commit <sha>] [--out <dir>]";
+                         --model <model> --wallclock <seconds> [--commit <sha>] \
+                         [--version <x.y.z>] [--out <dir>]";
     let flag = |name: &str| {
         args.iter()
             .position(|a| *a == name)
@@ -114,6 +130,10 @@ fn parse(args: &[&str]) -> Result<(String, Meta, Option<String>), String> {
         Some(c) => c,
         None => head()?,
     };
+    let version = match flag("--version") {
+        Some(v) => Some(version_of(&v).ok_or("--version needs three numbers, as in 1.1.0")?),
+        None => None,
+    };
     Ok((
         wal,
         Meta {
@@ -121,6 +141,7 @@ fn parse(args: &[&str]) -> Result<(String, Meta, Option<String>), String> {
             model,
             commit,
             wallclock_seconds,
+            version,
         },
         flag("--out"),
     ))
@@ -131,7 +152,8 @@ fn parse(args: &[&str]) -> Result<(String, Meta, Option<String>), String> {
 /// `--out` exists so a guest scenario or a dry run can seal a recording
 /// without overwriting the fixture (`docs/22` point 3). `seal` edits the
 /// manifest key by key and keeps its comments, so a directory without one
-/// gets the fixture's own manifest as its template first.
+/// gets the fixture's own manifest as its template first, with no entries: the
+/// fixture may be sealed, and a copy of its manifest seals nothing.
 fn target_dir(out: Option<&str>) -> Result<std::path::PathBuf, String> {
     let fixture = crate::workspace_root().join(FIXTURE);
     let Some(out) = out else {
@@ -141,7 +163,9 @@ fn target_dir(out: Option<&str>) -> Result<std::path::PathBuf, String> {
     std::fs::create_dir_all(&dir).map_err(|e| format!("--out {out}: {e}"))?;
     let manifest = dir.join("manifest.toml");
     if !manifest.exists() {
-        std::fs::copy(fixture.join("manifest.toml"), &manifest)
+        std::fs::read_to_string(fixture.join("manifest.toml"))
+            .map(|raw| set(&raw, "entry_count", &toml::Value::Integer(0)))
+            .and_then(|raw| std::fs::write(&manifest, raw))
             .map_err(|e| format!("--out {out}: the manifest template: {e}"))?;
     }
     Ok(dir)
@@ -249,6 +273,34 @@ fn set(raw: &str, key: &str, value: &toml::Value) -> String {
     out.join("\n") + "\n"
 }
 
+/// The version this seal carries, or why `dir` takes none (`docs/22` point 42).
+///
+/// The manifest's hash is rewritten with the content, so `verify-docs` accepts
+/// any reseal: the version is the only thing that says the content changed.
+fn next_version(dir: &str, asked: Option<Version>) -> Result<Version, String> {
+    let current = crate::assets::read(dir)?;
+    match current.entry_count {
+        0 => Ok(asked.unwrap_or((1, 0, 0))),
+        1.. => {
+            let sealed = version_of(&current.version)
+                .ok_or_else(|| format!("the sealed version {:?} is not x.y.z", current.version))?;
+            match asked {
+                None => Err(format!(
+                    "the directory is sealed at v{}; a reseal names --version above it",
+                    current.version
+                )),
+                Some(asked) if asked > sealed => Ok(asked),
+                Some((major, minor, patch)) => Err(format!(
+                    "--version {major}.{minor}.{patch} is not above the sealed v{}",
+                    current.version
+                )),
+            }
+        }
+        // Absent or negative is not "unsealed".
+        _ => Err("the manifest has no entry_count, so whether it is sealed is unknown".to_owned()),
+    }
+}
+
 /// Write `trace.txt` and the manifest into `dir`, and return what was sealed.
 pub(crate) fn seal(
     t: &Trace,
@@ -263,9 +315,10 @@ pub(crate) fn seal(
     let text = trace::write(t);
     // What the gate will parse, parsed before it is sealed.
     trace::parse(&text).map_err(|e| format!("the written trace does not parse back: {e:?}"))?;
+    let dir_s = dir.to_string_lossy();
+    let (major, minor, patch) = next_version(&dir_s, meta.version)?;
     std::fs::write(dir.join("trace.txt"), &text).map_err(|e| format!("trace.txt: {e}"))?;
 
-    let dir_s = dir.to_string_lossy();
     let hash = crate::assets::content_hash(&dir_s).map_err(|e| format!("hash: {e}"))?;
     let manifest = dir.join("manifest.toml");
     let mut raw =
@@ -273,7 +326,7 @@ pub(crate) fn seal(
     let string = |v: &str| toml::Value::String(v.to_owned());
     let int = |v: u64| toml::Value::Integer(i64::try_from(v).unwrap_or(i64::MAX));
     for (key, value) in [
-        ("version", string("1.0.0")),
+        ("version", string(&format!("{major}.{minor}.{patch}"))),
         ("entry_count", int(t.entries.len() as u64)),
         ("sha256", string(&hash)),
         (
@@ -321,20 +374,15 @@ mod tests {
             model: "test-model".to_owned(),
             commit: "0000000000000000000000000000000000000000".to_owned(),
             wallclock_seconds: 600,
+            version: None,
         }
     }
 
-    /// A scratch copy of the real fixture directory, with its real manifest.
+    /// A scratch directory with the real fixture's manifest, not sealed.
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("aisme-seal-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::copy(
-            crate::workspace_root().join(FIXTURE).join("manifest.toml"),
-            dir.join("manifest.toml"),
-        )
-        .unwrap();
-        dir
+        target_dir(Some(&dir.to_string_lossy())).unwrap()
     }
 
     fn synthetic() -> Trace {
@@ -408,6 +456,53 @@ mod tests {
             "the manifest's comments were lost"
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A second seal replaces the content under the same hash check, so only a
+    /// higher version may do it (`docs/22` point 42).
+    #[test]
+    fn a_sealed_directory_is_not_resealed_without_a_higher_version() {
+        let dir = scratch("reseal");
+        let at = |version| Meta { version, ..meta() };
+        seal(&synthetic(), 0, 0, &meta(), &dir).expect("the first seal");
+        let trace = || std::fs::read(dir.join("trace.txt")).unwrap();
+        let before = trace();
+        let other = synthesise(20);
+        for refused in [None, Some((1, 0, 0)), Some((0, 9, 9))] {
+            assert!(
+                seal(&other, 0, 0, &at(refused), &dir).is_err(),
+                "{refused:?}"
+            );
+            assert_eq!(trace(), before, "a refused seal wrote the trace");
+        }
+        seal(&other, 0, 0, &at(Some((1, 1, 0))), &dir).expect("a higher version");
+        assert_ne!(trace(), before);
+        let m = crate::assets::read(&dir.to_string_lossy()).unwrap();
+        assert_eq!(m.version, "1.1.0");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_version_must_have_three_numbers() {
+        let with = |version: &str| {
+            parse(&[
+                "wal",
+                "--agent",
+                "a",
+                "--model",
+                "m",
+                "--wallclock",
+                "1",
+                "--commit",
+                "c",
+                "--version",
+                version,
+            ])
+        };
+        for refused in ["1.1", "1.x.0", "1.1.0.0", ""] {
+            assert!(with(refused).is_err(), "{refused:?}");
+        }
+        assert_eq!(with("1.10.0").unwrap().1.version, Some((1, 10, 0)));
     }
 
     #[test]

@@ -18,15 +18,27 @@ Run as your own user, one phase at a time:
 | Phase | What it does | Privilege |
 |---|---|---|
 | `pin` | Builds at `HEAD` and copies `aisme`, `aisme-agentd` and `aisme-forensicd` aside, with their sha256. Refuses uncommitted source and a `HEAD` that is not on `origin`, so the manifest's `repository_commit` is true | none |
-| `smoke` | No sensor. Proves the write scope with three writes that a narrow scope refuses (a pseudo-terminal, a thread name, a temp-and-rename in `$HOME`), and a control run under the narrow set that must refuse all three | none |
-| `start` | Refuses an earlier recording still in place and prints the command that moves it aside as `discarded-N`. Then installs the intent hook in `~/.claude/settings.json` (backup kept), and starts `aisme-agentd --run --sensor` as your uid with ambient `CAP_BPF`, `CAP_PERFMON` and `CAP_DAC_READ_SEARCH`. It waits for the daemon's own `ipc: serving` line, never for the socket file, which an earlier daemon may have left behind | `sudo` once |
+| `smoke` | No sensor. Proves the write scope with three writes (a pseudo-terminal, a thread name, a temp-and-rename in `$HOME`), and a control run under the narrow set that must refuse the last two; every scope admits a pseudo-terminal | none |
+| `start` | Refuses the sensor while the fixture is sealed: ADR-14 is spent, and a further load on a host needs a new ADR (`I-12`). Refuses while a daemon is recording, and after a crash points to `stop`. Refuses an earlier recording still in place and prints the command that moves it aside as `discarded-N`. Then installs the intent hook in `~/.claude/settings.json` (backup kept), and starts `aisme-agentd --run --sensor` as your uid with ambient `CAP_BPF`, `CAP_PERFMON` and `CAP_DAC_READ_SEARCH`. It waits for the daemon's own `ipc: serving` line, never for the socket file, which an earlier daemon may have left behind | `sudo` once |
 | `session` | `aisme run --scope / -- claude` in the repository, with `started` and `stopped` stamped around it, so `wallclock_seconds` is the session's | none |
 | `stop` | Stops the daemon, removes the hook (the settings file returns to its backup), and summarises the WAL from a copy, since `aisme-forensicd --tail` advances a cursor | none |
 | `seal [model]` | `cargo xtask seal-trace` with the pinned commit, the agent's version and the session's wall-clock time. It refuses a trace with nothing attributed. `seal-trace --out <dir>` seals into a scratch directory instead of the fixture, which is what a dry run uses | none |
 
-`REC`, `BIN`, `SENSOR=0` and `SESSION_CMD` are overridable for a dry run. `SENSOR=0` starts the
+`REC`, `BIN`, `SETTINGS`, `SENSOR=0` and `SESSION_CMD` are overridable for a dry run. `SENSOR=0` starts the
 daemon with no sensor and no `sudo`, and `SESSION_CMD` replaces the interactive `claude`. A dry run
 exercises every phase except the sensor itself.
+
+## Self-test
+
+```bash
+bash tools/reference-recording/selftest.sh
+```
+
+It runs `rec.sh` against a scratch `REC`, `HOME` and `SETTINGS`, with a fake `sudo` that only says it
+was reached. It needs no privilege and loads no BPF. It checks that `start` refuses the sensor on a
+sealed fixture before `sudo`, that a second `start` refuses without the command that moves the WAL and
+`stop` restores the settings, and that `start` after a crash points to `stop`. Exit codes: 0 pass,
+1 fail.
 
 ## Where things go
 

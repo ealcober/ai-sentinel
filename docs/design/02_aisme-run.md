@@ -85,6 +85,23 @@ agent sets them later.
 | No cgroup v2 | No T2 freeze; escalations resolve by timeout. Reported in the capability banner |
 | `agentd` unreachable | **Refuse to start** and say why. Running the agent unsupervised while appearing supervised is the one failure this command must not have |
 
+Whatever the scope, a session can write to the character devices that store nothing (`/dev/null`,
+`/dev/zero`, `/dev/full`, `/dev/random`, `/dev/urandom`, `/dev/tty`) and to pseudo-terminals
+(`/dev/ptmx`, `/dev/pts`).
+
+**Refused by any scope narrower than `/`**, because no narrow rule admits the path:
+
+- **Thread names**, `/proc/self/task/<tid>/comm`. Cosmetic. A rule on `/proc/self` names the process
+  that adds it and none of its descendants, and a rule on `/proc` would admit writing every process of
+  the same user, its memory included.
+- **Pressure-stall triggers**, `/proc/pressure/memory` and the session cgroup's `memory.pressure`. The
+  agent loses its memory-pressure monitoring. The first is under `/proc`, as above, and the second
+  is in a cgroup named when the session starts, so no `--scope` can name it.
+- **GPU render nodes**, `/dev/dri/renderD*`. No hardware acceleration. Which nodes exist is the
+  machine's, and a GPU driver is a wider interface than a device that stores nothing.
+
+Each refusal is in the log with its path, as an inferred denial, when the sensor runs.
+
 ## 6. Open
 
 - Behaviour when the command is itself a shell that later launches the agent: the session covers

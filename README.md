@@ -58,7 +58,7 @@ syscall answered by the supervisor with a validated descriptor at **46.6 µs** p
 in-kernel deny costs **19× less** than the supervised round trip — which is the whole architectural
 argument, in figures. Reproduce with `cargo xtask bench-t0 --syscalls 100000`.
 
-**479 tests pass and the local gate is green** at the time of writing — `cargo test --workspace` and
+**485 tests pass and the local gate is green** at the time of writing — `cargo test --workspace` and
 `cargo xtask gate --level commit`. There is **no hosted CI**: every gate runs on your machine
 (`I-27`), which is a deliberate constraint and not an omission.
 
@@ -151,6 +151,10 @@ state in, or it cannot save anything:
 
 ```bash
 aisme run --scope ~/my-project --scope ~/.claude --scope /tmp --scope ~/.cache/claude-cli-nodejs -- claude
+
+# Claude Code, to save its global configuration too: copy it once, then name the directory every time.
+cp ~/.claude.json ~/.claude/.claude.json
+CLAUDE_CONFIG_DIR=~/.claude aisme run --scope ~/my-project --scope ~/.claude --scope /tmp --scope ~/.cache/claude-cli-nodejs -- claude
 ```
 
 **A session that should be watched is.** With `AISME_AGENTD_SOCKET` set, a session the daemon does not
@@ -165,12 +169,13 @@ own places. Measured, one session under a narrower set was refused **97 writes o
 ([docs/21](docs/21_challenge_ampliacion_scopes_de_la_grabacion.md)). **`~/.claude.json` has no narrow
 scope**: Claude Code replaces it by writing a temporary file in `~` and renaming it, which only a
 scope over all of `$HOME` admits, so under the set above the agent's global configuration is not
-saved. **Pseudo-terminals are refused under any scope today** (`script`, `ssh -t`, Python's `pty`),
-tracked as `docs/21` point 5. **The trade-off is real:** granting `~/.claude` also lets the agent
-rewrite its own hook configuration, which the narrower scope forbids. **A scope that covers
-`/sys/fs/cgroup`, such as `/`, lets the session leave the sensor's view**: a process can write its
-pid into its parent cgroup, and the sensor follows sessions by cgroup. A narrower scope refuses
-that write (`docs/22` point 34; the fix is `F3.OB.11`).
+saved, unless it is moved into `~/.claude` as the last two lines do (measured on Claude Code 2.1.354,
+`docs/21` point 4). **Pseudo-terminals stay usable inside any scope** (`script`, `ssh -t`, Python's
+`pty`), which includes writing to your other open terminals. **The trade-off is real:** granting
+`~/.claude` also lets the agent rewrite its own hook configuration, which the narrower scope forbids.
+**A scope that covers `/sys/fs/cgroup`, such as `/`, lets the session leave the sensor's view**: a
+process can write its pid into its parent cgroup, and the sensor follows sessions by cgroup. A
+narrower scope refuses that write (`docs/22` point 34; the fix is `F3.OB.11`).
 
 **`--trap-openat` is not for interactive agents yet.** It puts every file open in front of the
 policy, which is what makes the deny and escalate rules work — and today it refuses **every open for
@@ -358,7 +363,6 @@ open in [docs/ai/STATE.md](docs/ai/STATE.md) before you start.
 |---|---|
 | **The degradation banner asserts absences it never measured.** On a host where the sensor loads with `ringbuf: true`, the banner still prints `degraded: no BPF ring buffer`. `probe()` is right to claim nothing it did not measure; the banner turns that silence into an assertion. It needs a third state — *not measured* — rather than a reworded second one | self-contained, no kernel, one enum and its printer. `STATE.md` → *Open, not blocking* |
 | **Write-mode opens under `--trap-openat`.** The supervisor reproduces only read-mode opens, so trap mode refuses every write, even inside the scope — which is why an interactive agent runs scope-only today (see [Monitor an agent](#monitor-an-agent)) | larger than the others, user space only, and the most useful single change for real sessions. The routes are costed in `docs/14` point 4; agree one in an issue first |
-| **Pseudo-terminals inside a scope** (`docs/21` point 5) — `/dev/ptmx` and `/dev/pts` are refused under any write scope, so `script`, `ssh -t` and this repository's own pty tests fail under `aisme run` | self-contained, user space, one constant and one test; the change and its test are specified in full |
 
 ### The deep end
 

@@ -7,9 +7,8 @@ closes, so an interrupted session resumes at the first step that is not done.
 
 ## Where things stand
 
-- **`F0.ASSET.02` is sealed**, version 1.0.0 (`tests/fixtures/reference-trace/`). The owner chose
-  remedy (A) for its 9.4 % optimistic bias (`docs/22` point 40). The offline re-derivation at 1.1.0
-  follows that point's implementation.
+- **`F0.ASSET.02` is sealed**, version 1.1.0 (`tests/fixtures/reference-trace/`), with remedy (A) of
+  `docs/22` point 40: only what the tool's own shell did is attributed.
 - **`docs/23` and `docs/24` study fourteen open projects** in 55 points. The measurement batch has run:
   - **M1:** a file opened through `io_uring` reaches no sensor event (point 1);
   - **M2:** `fmod_ret` on `security_file_open` denies at L2 without a reboot on 5.10 and 6.8 (point 12);
@@ -24,8 +23,8 @@ closes, so an interrupted session resumes at the first step that is not done.
 | Plan | States | What is left |
 |---|---|---|
 | `docs/20` | 10 `IMPLEMENTADO` | nothing |
-| `docs/21` | 2 `IMPLEMENTADO`, 5 `AMPLIADO` | points 3–6 are implemented as `docs/22` point 35; point 7 is already in `rec.sh` |
-| `docs/22` | 33 `AUDITADO`, 3 `IMPLEMENTADO`, 6 `AMPLIADO`, 1 `PENDIENTE` | implement 35, 36, 37, 40, 41, 42; amplify 43; audit 11, 38, 39 |
+| `docs/21` | 7 `IMPLEMENTADO` | audit, with `docs/22` |
+| `docs/22` | 33 `AUDITADO`, 10 `IMPLEMENTADO`, 2 `PENDIENTE` | the guest runs of points 36 and 40; amplify 43 and 45; audit 11, 35–42 and 44 |
 | `docs/23` + `docs/24` | 10 `AUDITADO`, 45 `PENDIENTE` | amplify, in `docs/24`'s order |
 | `docs/26` | 5 `AUDITADO` | nothing |
 | `docs/27` | 6 `AUDITADO` | nothing |
@@ -78,16 +77,20 @@ closes, so an interrupted session resumes at the first step that is not done.
 
 ## Step 3 — Implement `docs/22`'s amplified points
 
-**Estado:** PENDIENTE
+**Estado:** IMPLEMENTADO
 
 - **What:** points 35 (`docs/21` points 3–6), 36 (the 4 KiB ring canary), 37 (`rec.sh start` sees a
   running daemon), 41 (`rec.sh` refuses the host sensor once the fixture is sealed), 42
   (`seal-trace --version`), and 40 (remedy (A): only children that sourced the tool's shell snapshot
   are attributed), in that order, 40 after 42.
 - **Who:** the agent, with `/challenge-implementar docs/22`; the owner commits.
-- **Then, by the owner:** the guest measurements of points 36 and 40, and the offline re-derivation
-  at version 1.1.0, whose command and prediction (about 13 383 attributed, ±2 %) are in point 40.
-- **Also:** amplify `docs/22` point 43, the three calls with no end.
+- **Implemented 2026-12-30,** with point 44, which came up on the way. The re-derivation at version
+  1.1.0 gives the 13 383 attributed that point 40 predicted.
+- **Owed, by the owner:** the guest runs of points 36 and 40, on ubuntu-24.04: the attribution scenario
+  must print `attribution: PASS` with `unconfirmed` 1 or more, and point 36's canary must print `FAIL`
+  naming the drops.
+- **Also:** amplify `docs/22` points 43, the three calls with no end, and 45, the hook a failed `start`
+  leaves installed.
 
 ## Step 4 — The ADR for `docs/23` point 12
 

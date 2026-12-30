@@ -15,8 +15,10 @@
 # (docs/22 points 28 and 29). The "agent" is the shell under `aisme run`. It runs
 # each hook through `sh -c` (so a declarer's parent is a hook shell), the tool as
 # its direct child (which bursts through `find | xargs cat`), a server it started
-# before the call, and an open of its own. The tool's processes are the agent's
-# descendants; the hooks never are.
+# before the call, a helper it spawns during the call, and an open of its own. The
+# tool's processes are the agent's descendants; the hooks never are. The tool's
+# shell sources a snapshot under `.claude/shell-snapshots/`, as Claude Code's does,
+# and the helper does not, which is how the recorder tells them apart (point 40).
 #
 # The script decides and prints its own verdict (the lesson of the offset probe
 # in xtask/src/vm.rs): a check that leaves the comparison to a person is the one
@@ -29,10 +31,11 @@
 # docs/22 point 17) and /proc only the supervisor's, so none is left without.
 # PASS needs exactly the tool's opens attributed — the tool's subtree, by the pid
 # it writes — and nothing more (docs/22 points 23, 28, 29); the background
-# server and the agent's own open counted and not attributed; and no event
-# dropped in the kernel despite the burst (point 30). Predicted for this
-# topology: attributed equals the tool's opens (about 20 000, the burst);
-# background 1; agent 1 or more; dropped 0.
+# server, the helper and the agent's own open counted and not attributed; and no
+# event dropped in the kernel despite the burst (point 30). Predicted for this
+# topology: attributed equals the tool's opens (4 010 in run 7, the burst);
+# background 1; unconfirmed 1 or more; agent 1 or more; dropped 0.
+# The drop check is seen failing with a one-page ring: point 36's canary.
 
 B=${AISME_ROOT:-/usr/lib/aisme}
 W=/var/lib/aisme-attribution
@@ -90,10 +93,14 @@ PY
 # then known from the WAL's lineage, independently of the recorder's rule.
 printf '%s\n' "$PRE" > "$W/pre.json"
 printf '%s\n' "$POST" > "$W/post.json"
+SNAPSHOT="$W/home/.claude/shell-snapshots/snapshot-scenario.sh"
+mkdir -p "${SNAPSHOT%/*}"
+echo '# sourced by the tool shell, as Claude Code does' > "$SNAPSHOT"
 cat > "$W/agent.sh" <<AGENT
 sh -c 'sleep 0.5; cat /etc/os-release > /dev/null' &
 sh -c '"$B/aisme" declare < "$W/pre.json"'
-sh -c 'echo \$\$ > "$W/tool.pid"; cat /etc/hostname > /dev/null; find /usr/lib -xdev -type f -name "*.so*" -print0 2>/dev/null | head -z -n 20000 | xargs -0 -n 200 cat > /dev/null 2>&1; true'
+sh -c 'cat /etc/hostname > /dev/null; true'
+sh -c '. "$SNAPSHOT"; echo \$\$ > "$W/tool.pid"; cat /etc/hostname > /dev/null; find /usr/lib -xdev -type f -name "*.so*" -print0 2>/dev/null | head -z -n 20000 | xargs -0 -n 200 cat > /dev/null 2>&1; true'
 read _ < /etc/hostname
 sh -c '"$B/aisme" declare < "$W/post.json"'
 wait
@@ -161,8 +168,9 @@ EXPECTED=$(awk -v tool="$(cat "$W/tool.pid" 2>/dev/null)" '
 ' "$W/wal.txt")
 BACKGROUND=$(sed -n 's/^background: \([0-9]*\).*/\1/p' "$W/trace.log")
 AGENT=$(sed -n 's/^agent: \([0-9]*\).*/\1/p' "$W/trace.log")
+UNCONFIRMED=$(sed -n 's/^unconfirmed: \([0-9]*\).*/\1/p' "$W/trace.log")
 DROPPED=$(sed -n 's/^sensor: \([0-9]*\) event(s) dropped.*/\1/p' "$W/agentd.log")
-echo "  shapes: background ${BACKGROUND:-?} · agent ${AGENT:-?} · dropped ${DROPPED:-?}"
+echo "  shapes: background ${BACKGROUND:-?} · unconfirmed ${UNCONFIRMED:-?} · agent ${AGENT:-?} · dropped ${DROPPED:-?}"
 echo "  tool calls: $CALLS · attributed: $ATTRIBUTED of the tool's $EXPECTED open(s) · ambiguous: $AMBIGUOUS · unattributed: $UNATTRIBUTED"
 if [ "$CALLS" -lt 1 ]; then
   echo "  attribution: FAIL - no declaration reached the WAL; the hook did not run or the socket refused it"
@@ -184,8 +192,19 @@ if [ "$CALLS" -lt 1 ]; then
 # unattributed (docs/22 point 23), so any attributed action beyond the tool's own
 # is a misattribution.
 elif [ "$EXPECTED" -ge 1 ] && [ "$ATTRIBUTED" -eq "$EXPECTED" ] && [ "${DROPPED:-1}" -eq 0 ] \
-     && [ "${BACKGROUND:-0}" -ge 1 ] && [ "${AGENT:-0}" -ge 1 ]; then
+     && [ "${BACKGROUND:-0}" -ge 1 ] && [ "${AGENT:-0}" -ge 1 ] \
+     && [ "${UNCONFIRMED:-0}" -ge 1 ]; then
   echo "  attribution: PASS"
 else
-  echo "  attribution: FAIL - declarations and sensed actions did not meet; the WAL is above"
+  # Each failed condition by name: a drop must not read as a failed join
+  # (docs/22 point 36).
+  WHY=
+  [ "$ATTRIBUTED" -eq "$EXPECTED" ] || WHY="$WHY; attributed $ATTRIBUTED of $EXPECTED"
+  if [ -z "$DROPPED" ]; then WHY="$WHY; drop count missing"
+  elif [ "$DROPPED" -ne 0 ]; then WHY="$WHY; $DROPPED dropped"; fi
+  [ "${BACKGROUND:-0}" -ge 1 ] || WHY="$WHY; no background child"
+  [ "${UNCONFIRMED:-0}" -ge 1 ] || WHY="$WHY; no unconfirmed helper"
+  [ "${AGENT:-0}" -ge 1 ] || WHY="$WHY; no agent open"
+  [ "$EXPECTED" -ge 1 ] || WHY="$WHY; no tool open expected"
+  echo "  attribution: FAIL - ${WHY#; }"
 fi

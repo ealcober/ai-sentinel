@@ -169,14 +169,28 @@ pub fn write_access_for(abi: u8) -> u64 {
 /// character device that **stores nothing**: a write to it exfiltrates nothing
 /// and mutates nothing that survives the call, which is what makes granting it
 /// a correction rather than a hole.
-const NON_STORAGE_DEVICES: [&str; 6] = [
+///
+/// Pseudo-terminals are here for the same reason: allocating one stores
+/// nothing, and refusing it broke `script`, `ssh -t` and this repository's own
+/// pty tests under any scope (`docs/21` point 5). The other half of a pair is
+/// [`PSEUDO_TERMINALS`].
+const NON_STORAGE_DEVICES: [&str; 7] = [
     "/dev/null",    // discards
     "/dev/zero",    // discards
     "/dev/full",    // discards, and always answers ENOSPC
     "/dev/random",  // a write contributes entropy and reads nothing back
     "/dev/urandom", // the same
     "/dev/tty",     // the session's own terminal: output it already has
+    "/dev/ptmx",    // a new pseudo-terminal pair: stores nothing
 ];
+
+/// Where the terminal side of each pseudo-terminal pair appears.
+///
+/// A directory, because the name of a pair is chosen when it is allocated, so
+/// no rule can name it before. It carries **file** rights only: nothing can be
+/// created there. It also admits writing to the user's other terminals, which
+/// their own permissions already allow without AISME.
+const PSEUDO_TERMINALS: &str = "/dev/pts";
 
 /// Build a ruleset that denies every write, then allow writes beneath each of
 /// `writable`, and apply it to this process and everything it `exec`s.
@@ -258,6 +272,10 @@ pub fn restrict_writes_to(writable: &[std::path::PathBuf]) -> Result<u8> {
         if path.exists() {
             add_path_beneath(ruleset.as_raw_fd(), path, file_access(support.abi))?;
         }
+    }
+    let terminals = std::path::Path::new(PSEUDO_TERMINALS);
+    if terminals.exists() {
+        add_path_beneath(ruleset.as_raw_fd(), terminals, file_access(support.abi))?;
     }
 
     // Required without `CAP_SYS_ADMIN`, and harmless with it. The seccomp
@@ -582,6 +600,55 @@ mod tests {
             code, 0,
             "11 = a non-storage device was denied, which breaks every redirect; \
              12 = the scope stopped denying, so the first half proved nothing"
+        );
+        let _ = std::fs::remove_dir_all(&workspace);
+        let _ = std::fs::remove_dir_all(&outside);
+    }
+
+    /// A session can allocate a pseudo-terminal, open its terminal side and
+    /// create nothing in `/dev/pts`, and the scope still denies a write outside
+    /// the workspace (`docs/21` point 5).
+    #[test]
+    fn a_pseudo_terminal_can_be_allocated_and_the_scope_still_denies() {
+        if !probe().available() {
+            return;
+        }
+        let workspace = scratch("pty-ws");
+        let outside = scratch("pty-out");
+        let refused = outside.join("refused");
+
+        let code = in_child(|| {
+            if restrict_writes_to(std::slice::from_ref(&workspace)).is_err() {
+                return 10;
+            }
+            let mut name = [0; 64];
+            // SAFETY: each call takes the descriptor just returned, and the
+            // name buffer is ours and longer than any `/dev/pts/N`.
+            unsafe {
+                let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+                if master < 0 {
+                    return 11;
+                }
+                if libc::grantpt(master) != 0 || libc::unlockpt(master) != 0 {
+                    return 12;
+                }
+                if libc::ptsname_r(master, name.as_mut_ptr(), name.len()) != 0 {
+                    return 13;
+                }
+                if libc::open(name.as_ptr(), libc::O_RDWR | libc::O_NOCTTY) < 0 {
+                    return 14;
+                }
+            }
+            match std::fs::write(&refused, b"out") {
+                Err(e) if e.raw_os_error() == Some(libc::EACCES) => 0,
+                _ => 15,
+            }
+        });
+
+        assert_eq!(
+            code, 0,
+            "11-14 = a pseudo-terminal could not be allocated or opened; \
+             15 = the scope stopped denying, so the rest proved nothing"
         );
         let _ = std::fs::remove_dir_all(&workspace);
         let _ = std::fs::remove_dir_all(&outside);

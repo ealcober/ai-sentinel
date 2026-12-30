@@ -140,7 +140,7 @@ without a word.
 
 **Decided 2026-12-22 by the owner, first:** option (a), scopes for the agent's own state. Done: `F0.ASSET.02` row (`:1373`)
 now says no policy and no trap are loaded and the write scope covers the agent's own state, which is
-the README's measured `--scope` set. **Not verified, and it goes to point 9's preconditions:** a
+the README's `--scope` set, which the first attempt showed insufficient (`docs/21`). **Not verified, and it goes to point 9's preconditions:** a
 working session *in this repository* also runs `cargo`, which takes a lock under `~/.cargo` even
 offline, so the set probably needs `--scope ~/.cargo` as well.
 

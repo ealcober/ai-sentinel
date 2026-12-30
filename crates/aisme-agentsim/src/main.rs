@@ -211,6 +211,11 @@ fn to_trace(wal: &str, out: &str) -> ExitCode {
         "background: {} (agent children born before the call, inside unattributed)",
         recorded.background
     );
+    println!(
+        "unconfirmed: {} (agent children during a call that never sourced the tool's shell \
+         snapshot, inside unattributed)",
+        recorded.unconfirmed
+    );
     println!("ambiguous: {}", recorded.ambiguous);
     println!(
         "skipped by kind: {}",

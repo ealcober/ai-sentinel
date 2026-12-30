@@ -170,7 +170,9 @@ which the smoke settles.
 
 ## Point 3 — The plan and `docs/20` say the agent is refused no write
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented 2026-12-30** as `docs/22` point 35, under A.
 
 **1. Challenge.** Plan `:1373`: *"for the recording that scope covers the repository and the agent's
 own state (`~/.claude`, `~/.claude.json`, `/tmp`), so the agent is refused no write it would otherwise
@@ -206,7 +208,9 @@ point 2's choice, which selects the wording.
 
 ## Point 4 — The README's scope advice does not let Claude Code save its state
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented 2026-12-30** as `docs/22` point 35: the README shows both commands.
 
 **1. Challenge.** `README.md:146-157` tells users *"give it the directories it keeps its own state in,
 or it cannot save anything"*, recommends `--scope ~/my-project --scope ~/.claude --scope
@@ -266,7 +270,9 @@ the same table row by row. CHANGELOG *Changed*.
 
 ## Point 5 — Pseudo-terminals are refused in every scoped session
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented 2026-12-30** as `docs/22` point 35.
 
 **1. Challenge.** `NON_STORAGE_DEVICES` (`crates/aisme-linux/src/landlock.rs:172-179`) admits
 `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random`, `/dev/urandom` and `/dev/tty`, and not
@@ -319,7 +325,9 @@ binary; the repository's two `posix_openpt` call sites are its only pty users. N
 
 ## Point 6 — Kernel pseudo-files and GPU nodes are refused, and no narrow rule can admit them
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented 2026-12-30** as `docs/22` point 35, in `docs/design/02_aisme-run.md` §5.
 
 **1. Challenge.** 24 refusals hit kernel interfaces:
 - thread names, `/proc/self/task/*/comm` (21);
@@ -357,7 +365,10 @@ passes.
 
 ## Point 7 — The recording procedure miscounted, and its first summary was split by a peek
 
-**Estado:** AMPLIADO
+**Estado:** IMPLEMENTADO
+
+**Implemented** in `tools/reference-recording/rec.sh`: `stop` reads a copy without the cursor and counts
+`outcome=Denied inferred`, and `session` stamps `started` and `stopped` around the session.
 
 **1. Challenge.** Three defects in the procedure, all measured:
 - **(a)** `aisme-forensicd --tail --once` advances `<wal>/.forensicd-cursor`
@@ -414,7 +425,8 @@ mine: *"109 denials"* and then *"38"*, both artefacts of (a) and (b).
 
 1. ~~**Point 1**~~ — decided: ADR-11.
 2. ~~**Point 2**~~ — decided: `--scope /`.
-3. **Point 4** — measure `CLAUDE_CONFIG_DIR=~/.claude` before the README names it.
+3. ~~**Point 4** — measure `CLAUDE_CONFIG_DIR=~/.claude` before the README names it.~~ — measured,
+   and the README names it.
 
 The re-record under ADR-11 exposed further defects — sensor events that cannot be attributed, an unregistered session nobody sees, the banner on stdout, the daemon's leftover socket, the `ps` denial noise. They are amplified in `docs/22`.
 

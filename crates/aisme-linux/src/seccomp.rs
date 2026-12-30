@@ -460,6 +460,7 @@ impl Notification {
                   for the reason `open_flags` states"
     )]
     pub fn open_request(&self) -> Option<OpenRequest> {
+        #[cfg(target_arch = "x86_64")]
         if self.nr == i32::try_from(libc::SYS_open).unwrap_or(-1) {
             return Some(OpenRequest {
                 dirfd: libc::AT_FDCWD,
@@ -525,8 +526,17 @@ pub struct OpenRequest {
 /// The ioctl's errno. `ENOENT` means the target died while we waited, which is
 /// ordinary and not a fault.
 pub fn recv(listener: BorrowedFd<'_>) -> aisme_core::error::Result<Notification> {
-    use aisme_core::error::Error;
+    recv_errno(listener).map_err(|errno| {
+        aisme_core::error::Error::unsupported(format!(
+            "NOTIF_RECV: {}",
+            std::io::Error::from_raw_os_error(errno)
+        ))
+    })
+}
 
+/// [`recv`], keeping the errno: [`next_held`] tells a dead target from a
+/// listener that failed by it.
+fn recv_errno(listener: BorrowedFd<'_>) -> Result<Notification, i32> {
     // SAFETY: a zeroed `seccomp_notif` is the documented input; the kernel
     // fills it. The struct comes from `libc`, so its layout is the kernel's.
     let mut req: libc::seccomp_notif = unsafe { std::mem::zeroed() };
@@ -539,10 +549,9 @@ pub fn recv(listener: BorrowedFd<'_>) -> aisme_core::error::Result<Notification>
         )
     };
     if rc != 0 {
-        return Err(Error::unsupported(format!(
-            "NOTIF_RECV: {}",
-            std::io::Error::last_os_error()
-        )));
+        return Err(std::io::Error::last_os_error()
+            .raw_os_error()
+            .unwrap_or(libc::EIO));
     }
     Ok(Notification {
         id: req.id,
@@ -550,6 +559,54 @@ pub fn recv(listener: BorrowedFd<'_>) -> aisme_core::error::Result<Notification>
         nr: req.data.nr,
         args: req.data.args,
     })
+}
+
+/// The next held syscall, or `None` when no process wears the filter any more.
+///
+/// **`poll` before `NOTIF_RECV`, because only `poll` reports the end on every
+/// kernel this runs on** (`docs/24` point 52). Before 6.11 `NOTIF_RECV` sleeps
+/// for ever once the last process is gone (`recv_wait_event` in
+/// `kernel/seccomp.c`), while `poll` answers `POLLHUP` when the filter has no
+/// user left. There the kernel drops a process from the filter when it is
+/// **reaped**, not when it exits (`release_task` in `kernel/exit.c`), so
+/// whoever forked the target must be waiting for it while this runs.
+///
+/// A target that dies while held leaves `NOTIF_RECV` with `ENOENT`, and a signal
+/// interrupts either call with `EINTR`. Neither ends the session: its other
+/// processes still need answers.
+///
+/// # Errors
+///
+/// `poll`'s or the ioctl's errno, when the listener itself failed.
+fn next_held(listener: BorrowedFd<'_>) -> aisme_core::error::Result<Option<Notification>> {
+    let failed = |errno: i32| {
+        aisme_core::error::Error::unsupported(format!(
+            "waiting for a held syscall: {}",
+            std::io::Error::from_raw_os_error(errno)
+        ))
+    };
+    loop {
+        let mut waiting = libc::pollfd {
+            fd: listener.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one `pollfd` we own, which outlives the call.
+        if unsafe { libc::poll(std::ptr::addr_of_mut!(waiting), 1, -1) } < 0 {
+            match std::io::Error::last_os_error().raw_os_error() {
+                Some(libc::EINTR) => continue,
+                errno => return Err(failed(errno.unwrap_or(libc::EIO))),
+            }
+        }
+        if waiting.revents & libc::POLLIN == 0 {
+            return Ok(None);
+        }
+        match recv_errno(listener) {
+            Ok(held) => return Ok(Some(held)),
+            Err(libc::ENOENT | libc::EINTR) => {}
+            Err(errno) => return Err(failed(errno)),
+        }
+    }
 }
 
 /// Whether the notification is still live.
@@ -808,9 +865,9 @@ const KERNEL_O_LARGEFILE: i32 = 0o100_000;
 /// - `O_NOFOLLOW`: the locate uses it, and a final symbolic link is answered
 ///   `ELOOP`, which is what the kernel answers.
 /// - `O_LARGEFILE`: a no-op on 64-bit, in both its spellings.
-/// - `O_DIRECTORY`: a read-only directory open, reproduced by reopening the
-///   located directory with it, so a located file answers `ENOTDIR` as the
-///   kernel would (`docs/24` point 45). Without it, any interpreter whose
+/// - `O_DIRECTORY`: a read-only directory open is reproduced, and anything that
+///   is not a directory answers `ENOTDIR`, as the kernel does (`docs/24` point
+///   45). Without it, any interpreter whose
 ///   importer lists directories cannot start under trap mode.
 const REPRODUCED: i32 = libc::O_CLOEXEC
     | libc::O_DIRECTORY
@@ -982,32 +1039,88 @@ fn locate_errno(pid: u32, path: &std::ffi::CStr, nofollow: bool) -> Result<Owned
 }
 
 /// What a located file's type decides on its own, before any policy is asked:
-/// the errno to answer and the reason to record, or `None` to go on.
+/// the errno to answer and the reason to record, or `None` to go on. The order
+/// is the kernel's (`do_open` checks the directory before `may_open` checks the
+/// link).
 ///
-/// - `O_NOFOLLOW` reproduced: the kernel answers `ELOOP` when the final
-///   component is a symbolic link, and so does this supervisor. Following it
-///   instead would hand a caller that refuses links, to defend itself, the very
-///   file it refused (`docs/24` point 49, `I-03`).
-/// - A FIFO is refused, not reproduced (`docs/24` point 48). Reopening one for
-///   reading blocks until a writer appears, and the supervisor answers one
-///   notification at a time, so it would hold every open of the session, not
-///   only the caller's — measured: a session hung until its timeout. Opening it
-///   non-blocking would hand over a descriptor whose reads end at once, which
-///   is not what the caller asked for (`I-10`).
-fn refused_by_type(kind: u32, nofollow: bool) -> Option<(i32, &'static str)> {
-    if nofollow && kind == libc::S_IFLNK {
+/// - `O_DIRECTORY` on anything else answers `ENOTDIR` (`docs/24` point 45).
+/// - `O_NOFOLLOW` on a final symbolic link answers `ELOOP`. Following it instead
+///   would hand a caller that refuses links, to defend itself, the very file it
+///   refused (`docs/24` point 49, `I-03`).
+/// - A FIFO opened without `O_NONBLOCK` is refused, not reproduced (`docs/24`
+///   point 48). Reopening one for reading blocks until a writer appears, and the
+///   supervisor answers one notification at a time, so it would hold every open
+///   of the session, not only the caller's — measured: a session hung until its
+///   timeout. Adding `O_NONBLOCK` would hand over a descriptor whose reads end
+///   at once, which is not what the caller asked for (`I-10`). A caller that
+///   asked for it gets exactly that, and the reopen returns at once.
+fn refused_by_type(kind: u32, flags: i32) -> Option<(i32, &'static str)> {
+    if flags & libc::O_DIRECTORY != 0 && kind != libc::S_IFDIR {
+        return Some((libc::ENOTDIR, "not a directory"));
+    }
+    if flags & libc::O_NOFOLLOW != 0 && kind == libc::S_IFLNK {
         return Some((
             libc::ELOOP,
             "the final component is a symbolic link and O_NOFOLLOW was asked",
         ));
     }
-    if kind == libc::S_IFIFO {
+    if flags & libc::O_NONBLOCK == 0 && kind == libc::S_IFIFO {
         return Some((
             libc::EACCES,
             "a FIFO is not reproduced: opening one would hold the supervisor until a writer appears",
         ));
     }
     None
+}
+
+/// [`locate_errno`], with `/proc/self` meaning the **target**.
+///
+/// `/proc/self` and `/proc/thread-self` name whoever resolves them, and here
+/// that is the supervisor: measured on 2026-12-30, a supervised process read the
+/// supervisor's `/proc/self/status`, and listing `/proc/self/fd` gave it the
+/// supervisor's descriptors, which is the list Python closes from before an
+/// `exec` (`docs/24` point 53). The located file says where it landed whatever
+/// the spelling — `/dev/fd` and `/proc/mounts` reach the same place — so the
+/// test is on what it names, and the target's own entry is located instead.
+///
+/// A caller that spells the supervisor's pid out is asking about the supervisor
+/// and is answered about it.
+fn locate_for_target(pid: u32, path: &std::ffi::CStr, nofollow: bool) -> Result<OwnedFd, i32> {
+    let located = locate_errno(pid, path, nofollow)?;
+    let own = format!("/proc/{}", std::process::id());
+    let Ok(named) = canonical_path(&located) else {
+        return Ok(located);
+    };
+    let Some(rest) = named.strip_prefix(&own) else {
+        return Ok(located);
+    };
+    if !(rest.is_empty() || rest.starts_with('/')) || path.to_bytes().starts_with(own.as_bytes()) {
+        return Ok(located);
+    }
+    let group = thread_group(pid).ok_or(libc::EACCES)?;
+    // SAFETY: `gettid` takes nothing and cannot fail.
+    let own_thread = format!("/task/{}", unsafe { libc::gettid() });
+    // `thread-self` lands on `/proc/<pid>/task/<tid>`; `self` on `/proc/<pid>`.
+    let theirs = match rest.strip_prefix(&own_thread) {
+        Some(tail) if tail.is_empty() || tail.starts_with('/') => {
+            format!("/proc/{group}/task/{pid}{tail}")
+        }
+        _ => format!("/proc/{group}{rest}"),
+    };
+    let theirs = std::ffi::CString::new(theirs).map_err(|_| libc::EACCES)?;
+    locate_errno(pid, &theirs, nofollow)
+}
+
+/// The thread group of a thread: `/proc/self` names the group, and a
+/// notification carries the thread.
+fn thread_group(tid: u32) -> Option<u32> {
+    std::fs::read_to_string(format!("/proc/{tid}/status"))
+        .ok()?
+        .lines()
+        .find_map(|l| l.strip_prefix("Tgid:"))?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// The file type of a located descriptor, as its `S_IFMT` bits.
@@ -1071,8 +1184,9 @@ pub fn canonical_path(fd: &OwnedFd) -> aisme_core::error::Result<String> {
 /// it away after paying for it.
 ///
 /// `flags` is the caller's. The reopen carries the bits that change what it
-/// opens and how — `O_NONBLOCK`, `O_NOCTTY`, `O_NOATIME`, `O_DIRECTORY` — so
-/// the descriptor handed over means what was asked for ([`REPRODUCED`]).
+/// opens and how — `O_NONBLOCK`, `O_NOCTTY`, `O_NOATIME` — so the descriptor
+/// handed over means what was asked for ([`REPRODUCED`]). `O_DIRECTORY` and
+/// `O_NOFOLLOW` are settled before it, on the located file's type.
 ///
 /// # Errors
 ///
@@ -1083,7 +1197,7 @@ pub fn open_located(located: &OwnedFd, flags: i32) -> Result<OwnedFd, i32> {
 
     let link = std::ffi::CString::new(format!("/proc/self/fd/{}", located.as_raw_fd()))
         .map_err(|_| libc::EACCES)?;
-    let carried = flags & (libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_NOATIME | libc::O_DIRECTORY);
+    let carried = flags & (libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_NOATIME);
     // SAFETY: a NUL-terminated path that outlives the call.
     let fd = unsafe { libc::open(link.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC | carried) };
     if fd < 0 {
@@ -1231,8 +1345,10 @@ pub fn respond_with_fd(
 ///
 /// # Errors
 ///
-/// Only a listener that failed for a reason other than closing. A closed
-/// listener — the session ended — is the ordinary exit and returns `Ok`.
+/// Only a listener that failed. The session's end — no process wears the filter
+/// any more — is the ordinary exit and returns `Ok`. The caller drops the
+/// listener on an error, and every syscall still held then gets `ENOSYS` from
+/// the kernel: fail-closed, and the kernel's answer rather than one of ours.
 pub fn serve_notifications(
     listener: BorrowedFd<'_>,
     record: impl FnMut(u32, bool, Option<&str>),
@@ -1261,10 +1377,7 @@ pub fn serve_notifications_with(
     mut record: impl FnMut(u32, bool, Option<&str>),
 ) -> aisme_core::error::Result<()> {
     loop {
-        let Ok(n) = recv(listener) else {
-            // The listener closed: the session is over. Every syscall still
-            // held gets ENOSYS from the kernel, which is fail-closed and is
-            // the kernel's answer rather than one of ours.
+        let Some(n) = next_held(listener)? else {
             return Ok(());
         };
         let Some(request) = n.open_request() else {
@@ -1298,7 +1411,7 @@ pub fn serve_notifications_with(
         // that same one reopened through `/proc/self/fd` rather than through
         // the string, so nothing is resolved twice (`I-28`).
         let nofollow = request.flags & libc::O_NOFOLLOW != 0;
-        let located = match locate_errno(n.pid, &path, nofollow) {
+        let located = match locate_for_target(n.pid, &path, nofollow) {
             Ok(located) => located,
             // **An absence is answered as an absence.** Every refusal used to
             // come back as `EACCES`, so a caller could not tell *this file is
@@ -1331,7 +1444,7 @@ pub fn serve_notifications_with(
             record(n.pid, false, Some("what it names could not be resolved"));
             continue;
         };
-        if let Some((errno, why)) = refused_by_type(kind, nofollow) {
+        if let Some((errno, why)) = refused_by_type(kind, request.flags) {
             respond_deny(listener, n.id, errno)?;
             record(n.pid, false, Some(why));
             continue;
@@ -1355,12 +1468,6 @@ pub fn serve_notifications_with(
                     request.flags & libc::O_CLOEXEC != 0,
                 )?;
                 record(n.pid, true, None);
-            }
-            // `O_DIRECTORY` on something that is not a directory: the kernel's
-            // answer, `ENOTDIR`, passed on (`docs/24` point 45).
-            Err(libc::ENOTDIR) if request.flags & libc::O_DIRECTORY != 0 => {
-                respond_deny(listener, n.id, libc::ENOTDIR)?;
-                record(n.pid, false, Some("not a directory"));
             }
             // `O_NOATIME` on a file the caller does not own: the reopen runs as
             // the caller's own user, so its `EPERM` is the kernel's answer to
@@ -1602,14 +1709,28 @@ mod tests {
             // SAFETY: `_exit` in a forked child.
             unsafe { libc::_exit(code) }
         }
+        // Reaped as it exits, as `aisme run` does: before Linux 6.11 the
+        // supervisor's loop does not see the end until the child is reaped
+        // (`docs/24` point 52), so a wait after the loop would hang there.
+        let waiter = std::thread::spawn(move || {
+            let mut status = 0;
+            // SAFETY: waiting on the child we forked, with storage we own.
+            let waited = unsafe { libc::waitpid(pid, &raw mut status, 0) };
+            (waited, status)
+        });
+        WAITERS.lock().unwrap().insert(pid, waiter);
         (pid, parent_end, child_end)
     }
 
-    /// Reap the child and return its exit code, failing loudly on a signal.
+    /// The thread reaping each supervised child, by pid, until [`reap`] asks.
+    static WAITERS: std::sync::Mutex<
+        std::collections::BTreeMap<i32, std::thread::JoinHandle<(i32, i32)>>,
+    > = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+    /// The child's exit code, failing loudly on a signal.
     fn reap(pid: i32) -> i32 {
-        let mut status = 0;
-        // SAFETY: waiting on the child we forked, with storage we own.
-        let waited = unsafe { libc::waitpid(pid, &raw mut status, 0) };
+        let reaper = WAITERS.lock().unwrap().remove(&pid);
+        let (waited, status) = reaper.expect("a supervised child").join().unwrap();
         assert_eq!(waited, pid);
         assert!(
             wif_exited(status),
@@ -2349,8 +2470,7 @@ mod tests {
 
     /// A FIFO is refused by name and the supervisor keeps serving (`docs/24`
     /// point 48). Reproduced, the reopen would block until a writer appeared,
-    /// and with it every other open of the session; this child would then die
-    /// of its `alarm` and `reap` would report a signal.
+    /// and with it every other open of the session.
     #[test]
     fn a_fifo_is_refused_by_name_and_does_not_hold_the_supervisor() {
         use std::os::fd::AsFd as _;
@@ -2371,6 +2491,21 @@ mod tests {
         });
         drop(child_end);
         let listener = recv_fd(parent.as_fd()).expect("the listener");
+        // A supervisor that did reopen the FIFO would block here for ever, and a
+        // suite that hangs reports nothing: a writer releases it after a while.
+        let rescue = dir.join("pipe");
+        let (served, wait) = std::sync::mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            if wait.recv_timeout(std::time::Duration::from_secs(5))
+                == Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            {
+                let _ = std::fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(rescue);
+            }
+        });
         let mut reasons = Vec::new();
         super::serve_notifications_with(
             listener.as_fd(),
@@ -2378,6 +2513,7 @@ mod tests {
             |_, _, why| reasons.push(why.unwrap_or("").to_owned()),
         )
         .expect("the supervisor");
+        drop(served);
         assert_eq!(
             reap(pid),
             3,
@@ -2620,5 +2756,113 @@ mod tests {
             reasons.iter().any(|r| r.contains("open_by_handle_at")),
             "open_by_handle_at's refusal did not name it: {reasons:?}"
         );
+    }
+
+    /// A target that dies while held does not end the session (`docs/24` point
+    /// 52): `NOTIF_RECV` answers `ENOENT` for it, and the process that is still
+    /// running is served before and after. Read as the end, that `ENOENT` closes
+    /// the listener and every later open gets `ENOSYS`.
+    #[test]
+    fn a_target_that_dies_while_held_does_not_end_the_session() {
+        use std::os::fd::AsFd as _;
+
+        let path = cstr(std::path::Path::new("/etc/hostname"));
+        let open = |p: &std::ffi::CStr| {
+            // SAFETY: a NUL-terminated path that outlives the call.
+            unsafe { libc::open(p.as_ptr(), libc::O_RDONLY | libc::O_CLOEXEC) }
+        };
+        let (pid, parent, child_end) = supervised(|_| {
+            // SAFETY: a fork whose child only opens and exits, and whose parent
+            // kills and reaps it while its open is held: nobody serves yet.
+            unsafe {
+                let doomed = libc::fork();
+                if doomed == 0 {
+                    open(&path);
+                    libc::_exit(0);
+                }
+                libc::usleep(200_000);
+                libc::kill(doomed, libc::SIGKILL);
+                libc::waitpid(doomed, std::ptr::null_mut(), 0);
+            }
+            let first = open(&path) >= 0;
+            // The kernel still counts the dead target's request, so a receive
+            // made while nothing is held finds none: leave it that gap.
+            // SAFETY: `usleep` takes no pointers.
+            unsafe { libc::usleep(200_000) };
+            i32::from(first) | (i32::from(open(&path) >= 0) << 1)
+        });
+        drop(child_end);
+        let listener = recv_fd(parent.as_fd()).expect("the listener");
+        // Serve only once the first process is dead with its open still held.
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let served = super::serve_notifications_with(listener.as_fd(), |_, _| true, |_, _, _| {});
+        drop(listener);
+        served.expect("the supervisor");
+        assert_eq!(reap(pid), 3, "an open after the dead target was not served");
+    }
+
+    /// `/proc/self` is the target's (`docs/24` point 53), through every spelling
+    /// that reaches it: read, listed, by thread, and through `/dev/fd`. Resolved
+    /// by the supervisor, it named the supervisor's process and descriptors.
+    #[test]
+    fn proc_self_is_the_target_and_not_the_supervisor() {
+        use std::os::fd::AsFd as _;
+
+        let paths = [
+            c"/proc/self/status",
+            c"/proc/thread-self/status",
+            c"/proc/self/fd",
+            c"/dev/fd",
+        ];
+        let (pid, parent, child_end) = supervised(|_| {
+            // A descriptor number the supervisor does not hold.
+            // SAFETY: duplicating stderr onto a free number.
+            unsafe { libc::dup2(2, 777) };
+            let mut seen = 0;
+            for (bit, path) in paths.iter().enumerate() {
+                // SAFETY: a NUL-terminated path that outlives the call.
+                let fd = unsafe { libc::open(path.as_ptr(), libc::O_RDONLY) };
+                let mut buf = [0_u8; 4096];
+                // SAFETY: reading into storage we own, from the descriptor above.
+                let n = unsafe {
+                    if bit < 2 {
+                        libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) as i64
+                    } else {
+                        libc::syscall(libc::SYS_getdents64, fd, buf.as_mut_ptr(), buf.len())
+                    }
+                };
+                let text = &buf[..usize::try_from(n).unwrap_or(0)];
+                let wanted = if bit < 2 {
+                    format!("\nPid:\t{}\n", std::process::id())
+                } else {
+                    "777\0".to_owned()
+                };
+                if text.windows(wanted.len()).any(|w| w == wanted.as_bytes()) {
+                    seen |= 1 << bit;
+                }
+            }
+            seen
+        });
+        drop(child_end);
+        let listener = recv_fd(parent.as_fd()).expect("the listener");
+        super::serve_notifications_with(listener.as_fd(), |_, _| true, |_, _, _| {})
+            .expect("the supervisor");
+        assert_eq!(reap(pid), 0b1111, "one bit per path, in the order listed");
+    }
+
+    /// What a file's type decides, in the kernel's order (`docs/24` points 45,
+    /// 48, 49).
+    #[test]
+    fn the_file_type_decides_in_the_kernels_order() {
+        use super::refused_by_type;
+        let errno = |kind, flags| refused_by_type(kind, flags).map(|(errno, _)| errno);
+        let (dir, nofollow) = (libc::O_DIRECTORY, libc::O_NOFOLLOW);
+        assert_eq!(errno(libc::S_IFLNK, nofollow), Some(libc::ELOOP));
+        assert_eq!(errno(libc::S_IFLNK, nofollow | dir), Some(libc::ENOTDIR));
+        assert_eq!(errno(libc::S_IFIFO, 0), Some(libc::EACCES));
+        assert_eq!(errno(libc::S_IFIFO, dir), Some(libc::ENOTDIR));
+        assert_eq!(errno(libc::S_IFIFO, libc::O_NONBLOCK), None);
+        assert_eq!(errno(libc::S_IFDIR, dir | nofollow), None);
+        assert_eq!(errno(libc::S_IFREG, nofollow), None);
     }
 }

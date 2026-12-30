@@ -2,9 +2,9 @@
 
 **Written 2026-12-23.** The second of two files of one study. `docs/23` holds its frame: the sources
 with their commits and licences, the question reformulated as five measurable ones, what AISME
-already has, what is rejected and why, and points 1–22. This file holds points 23–51, the order of
-work, the measurement batch, the fallen claims and the register. Points 45–51 emerged from the
-measurements and the implementation, and follow 44 here. A point number names one point in either file.
+already has, what is rejected and why, and points 1–22. This file holds points 23–54, the order of
+work, the measurement batch, the fallen claims and the register. Points 45–54 emerged from the
+measurements, the implementation and its audit, and follow 44 here. A point number names one point in either file.
 
 Every point is `PENDIENTE`. Each goes through `challenge-ampliar` before any implementation, and
 every kernel claim it rests on is in the measurement batch or the register, not in the prose.
@@ -136,7 +136,7 @@ remedy (A) for point 40 on 2026-12-23.
 
 ## Point 31 — The escalate trap does not see `io_uring`, so an escalate-class open can skip the question
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 - **Source:** codex's sandbox denies `io_uring_setup`, `io_uring_enter` and `io_uring_register` with
   `EPERM` in every filter mode (`codex@254fb63:codex-rs/linux-sandbox/src/seccomp.rs:155-157`), *"to
@@ -214,10 +214,12 @@ for interactive agents (README), and register item 9 stays open until a runtime 
 
 **5. Documentation.** Point 46 carries the README. The filter's doc comment names the three lists and
 why each errno is the one it is.
+- **Audited 2026-12-30.** The filter answering `ALLOW` for the three numbers turns two tests red. Docker's
+  default profile, read at its source, names no `io_uring` syscall and answers `EPERM` by default.
 
 ## Point 32 — Syscalls of another ABI pass the escalate trap untrapped
 
-**Estado:** IMPLEMENTADO
+**Estado:** BLOQUEO
 
 - **Source:**
   - codex's filter adds every rule again with the x32 bit set, because *"x32 shares
@@ -302,6 +304,12 @@ without the ABI. `I-19`: the degradation is named in the README (point 46): *tra
 **5. Documentation.** Point 46 carries the README. `docs/ai/memory/a-foreign-abi-skips-the-trap.md`
 describes the filter's rule in the present tense, keeps the measurement as its source, and keeps
 the lesson for any new filter.
+- **Audited 2026-12-30.** The filter answering `ALLOW` for a foreign ABI turns two tests red.
+- **Guest, kernel 6.8.0-138, the binaries of `280ba9a`:** native `res=-13`, i386 `res=-38`, x32
+  `res=-38`: every ABI refused as predicted. Each session then ran into its 60 s timeout, so
+  `aisme run` printed no `ended:` line and the script no verdict. That is point 52.
+- **BLOQUEO:** the acceptance asks for M6's verdicts in a guest. The owner's next run of M6, with point
+  52 in the binaries, gives them: native `TRAPPED`, i386 and x32 `REFUSED (res -38)`.
 
 ## Point 33 — The agent-configuration class has a fourth route: read-only binds over a writable root
 
@@ -496,7 +504,7 @@ the lesson for any new filter.
 
 ## Point 45 — `--trap-openat` refuses directory opens, so Python, `ls` and `find` cannot run under it
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 - **Emerged 2026-12-23 from M6's first guest run,** which printed denials and no result for every
   session, including the native control. Reproduced on the host, where `aisme run` needs no BPF:
@@ -569,10 +577,18 @@ write-mode or temporary-file directory open stays refused by name.
 **5. Documentation.** Point 46 carries the README. `docs/ai/memory/trap-mode-refuses-directories.md`
 is rewritten to the present: trap mode reproduces read-only directory opens, and the harness lesson
 stays, renamed in its description to what remains true (a control arm is checked first).
+- **Audited 2026-12-30.** Refusing `O_DIRECTORY` again turns three tests red, and dropping its `ENOTDIR`
+  two.
+- **As built:** `refused_by_type(kind, flags)` answers `ENOTDIR` from the located file's type, before
+  any policy is asked, and the reopen no longer carries `O_DIRECTORY`. The kernel checks the
+  directory before the link, so `O_DIRECTORY | O_NOFOLLOW` on a symbolic link answers `ENOTDIR`
+  (`-20`), as it does outside a session, and so does `O_DIRECTORY` on a FIFO.
+- **Found by this audit:** listing `/proc/self/fd` through a reproduced directory gave the caller the
+  supervisor's descriptors. That is point 53.
 
 ## Point 46 — The README states trap mode's protection without its limits
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 - **Emerged 2026-12-23 from points 31, 32 and 45.** The README's status table marks *"Kernel
   enforcement, file opens (seccomp user-notification …)"* as **works** (`README.md:42`). Its *What it
@@ -622,10 +638,13 @@ above names a behaviour a test of points 31, 32, 45, 47, 48 or 49 asserts.
   M1.
 
 **5. Documentation.** This point is the documentation.
+- **Audited 2026-12-30.** The status row, the other-syscall row and the trap-mode paragraph were read against
+  the filter and the supervisor; the FIFO clause names `O_NONBLOCK` (point 48), and the test count is
+  the suite's.
 
 ## Point 47 — `creat` and `open_by_handle_at` open a path without being trapped
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 - **Emerged 2026-12-23 reading the filter for points 31 and 32.** The filter traps three numbers
   (`seccomp.rs:252-303`). x86-64 has two more syscalls that open a path: `creat` (85), and
@@ -666,10 +685,14 @@ two numbers in point 31's `TRAPPED` list and one decode line.
   errno, `EACCES`.
 
 **5. Documentation.** Point 46's README rows name both syscalls.
+- **Audited 2026-12-30.** Dropping either syscall from `TRAPPED`, or naming every refused shape `openat2`,
+  turns a test red. `asm/unistd_64.h` was read for every other call that takes a path and gives a
+  descriptor: `open_tree` gives an `O_PATH` one, measured under trap mode to read nothing (`EBADF`),
+  and reopening it enters the trap. `uselib` is register item 16.
 
 ## Point 48 — A FIFO in the session holds the supervisor, and every open of the session with it
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 - **Emerged 2026-12-23 reading `open_located`** (`seccomp.rs:911-927`): it reopens the located file
   with `O_RDONLY`, and a FIFO opened for reading blocks until a writer appears.
@@ -711,10 +734,14 @@ writer appears"*.
   `ELOOP`, because the supervisor loop went past clippy's 100-line limit with both inline.
 
 **5. Documentation.** Point 46's trap-mode sentence names FIFOs.
+- **Audited 2026-12-30.** Reproducing the FIFO turns two tests red; the supervised one is released by a
+  writer after five seconds, so a regression fails instead of hanging the suite.
+- **As built:** only an open that would block is refused. With `O_NONBLOCK` the kernel answers at once,
+  and so does the supervisor, with the descriptor the caller asked for.
 
 ## Point 49 — The supervisor ignores flags that change what an open means, `O_NOFOLLOW` among them
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 - **Emerged 2026-12-23 reading `reproducible`** (`seccomp.rs:738-765`): it refuses six named flags
   and passes every other bit, while the supervisor locates with `O_PATH | O_CLOEXEC` and reopens
@@ -786,11 +813,12 @@ the kernel does.
 
 **5. Documentation.** The `reproducible` doc comment, and point 46's README sentence, which says trap
 mode reproduces read-only opens as the caller asked for them.
-
+- **Audited 2026-12-30.** Three reversals, each red: an unknown bit let through, `O_NOFOLLOW` ignored, and
+  close-on-exec always set.
 
 ## Point 50 — An `xtask` test still expects the reference fixture's provenance to be empty
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 - **Emerged 2026-12-23 from `challenge-implementar`'s baseline** (`cargo test --workspace`: 440 passed,
   1 failed, before any change). `seal::tests::a_manifest_claiming_entries_with_empty_provenance_is_unfilled`
@@ -807,6 +835,8 @@ mode reproduces read-only opens as the caller asked for them.
   copy (`set` for `agent`, `model`, `repository_commit`, `wallclock_seconds`) instead of reading
   them from the sealed fixture, and its comment says why. **Measured:** `cargo test -p xtask seal`:
   7 passed; `cargo test --workspace`: 450 passed, 0 failed. The gate's half is point 51.
+- **Audited 2026-12-30.** The test calls `assets::read` on a manifest it writes, and asserts the four names
+  that `assets.rs` reports.
 
 ## Point 51 — The commit gate runs no tests
 
@@ -820,6 +850,86 @@ mode reproduces read-only opens as the caller asked for them.
 - **To amplify:** whether the commit level runs `cargo test --workspace` within its 10-minute budget
   (`CLAUDE.md`, *Build and verify*), measured on this machine, or whether the `pr` level carries it
   and the session protocol says when to run it.
+
+## Point 52 — Before Linux 6.11, a trap-mode session never ends
+
+**Estado:** BLOQUEO
+
+- **Emerged 2026-12-23 from M6 in a guest** (kernel 6.8): each program printed its result, and each
+  `aisme run` was killed by its timeout. On the host (7.3) the same sessions end.
+
+**1. Challenge.** Two waits, each for the other, read at the kernel's sources for 6.8, 6.10 and 6.11:
+- `SECCOMP_IOCTL_NOTIF_RECV` returns when the filter loses its last user only from 6.11
+  (`recv_wait_event`, `kernel/seccomp.c`). Before, it sleeps for ever. `poll` answers `POLLHUP` on all
+  three.
+- Until 6.10 a process leaves the filter when it is **reaped** (`release_task`, `kernel/exit.c:281` in
+  6.8), and `aisme run` reaped its command after the loop.
+
+The loop also read every failed receive as the end. A process killed while its open is held gives
+`ENOENT`, and the rest of the session then got `ENOSYS` from every open.
+- **Harm today:** yes: trap mode is unusable on Ubuntu 24.04, 22.04 and Debian 12, and a killed
+  process ends the supervision of its siblings on every kernel. **Bias:** conservative: opens are
+  refused, never allowed. **Falsified by:** M6 ending in a guest with the binaries of `280ba9a`.
+
+**2. Verification.** Safe: `poll` decides only when to receive. `I-10`: a wait that could not end can.
+
+**3. Implementation.** `next_held` (`crates/aisme-linux/src/seccomp.rs`) polls, receives, goes on after
+`ENOENT` and `EINTR`, and returns `None` on `POLLHUP`; any other errno is an error. `aisme run` waits
+for its command on a thread of its own (`crates/aisme-cli/src/run.rs`), started after the only fork.
+The tests' `supervised` helper reaps the same way, so the suite ends on those kernels too.
+
+**4. Tests.**
+- `a_target_that_dies_while_held_does_not_end_the_session`: red with a bare receive.
+- No unit test on a 6.11 or later kernel can show the other half, because the receive returns there.
+  M6 in a guest is that test, and says `DID NOT END` when it fails.
+- **Measured on the host:** `sh -c 'exit 7'` and `kill -9 $$` leave 7 and 137.
+- **BLOQUEO:** **acceptance** is M6 in the 6.8 guest printing its three verdicts, with `exit 0` for each
+  session. The owner runs it.
+
+**5. Documentation.** M6's script and README name `DID NOT END`. CHANGELOG, *Fixed*.
+
+## Point 53 — `/proc/self` names the supervisor, not the program that opens it
+
+**Estado:** AUDITADO
+
+- **Emerged 2026-12-30 from the audit of point 45.** Measured on the host with the binaries of
+  `280ba9a`: a supervised program that read `/proc/self/status` got the supervisor's (`Name: aisme`),
+  and one that listed `/proc/self/fd` got the supervisor's descriptors.
+
+**1. Challenge.** `/proc/self` is a link that names whoever resolves it, and the supervisor resolves
+it. Rewriting the path's text would miss `/dev/fd`, `/proc/mounts` and `/etc/mtab`, which reach the
+same place. The located file says where it landed, so the test is on what it names.
+- **Harm today:** yes. Python lists `/proc/self/fd` to choose what to close before an `exec`, so a
+  wrong list leaks descriptors into the child; point 45 opened that listing. **Bias:** optimistic.
+  **Falsified by:** M8's `self` route answering `1` with those binaries. It answers `0`.
+
+**2. Verification.** `I-28` holds: the target's own entry is located, decided on and reopened like any
+other. The thread group comes from `/proc/<tid>/status` while the caller is held, and every answer
+checks that the notification is still valid. A path that spells the supervisor's pid out is about
+the supervisor and is answered so.
+
+**3. Implementation.** `locate_for_target` and `thread_group`, in `crates/aisme-linux/src/seccomp.rs`,
+in front of `locate_errno`.
+
+**4. Tests.** `proc_self_is_the_target_and_not_the_supervisor`: `/proc/self/status`,
+`/proc/thread-self/status`, `/proc/self/fd` and `/dev/fd`; red without the function. **Acceptance:**
+`m8_trap_host.sh` prints `M8: PASS`, and `FAIL` on `self` for the binaries of `280ba9a`. Both measured
+2026-12-30.
+
+**5. Documentation.** CHANGELOG, *Fixed*. The README's *"as the caller asked for them"* covers it.
+
+## Point 54 — A process that outlives its parent is refused every open in trap mode
+
+**Estado:** PENDIENTE
+
+- **Emerged 2026-12-30** from checking point 52: `sh -c 'sleep 2 & exit 7'` under trap mode refuses
+  `sleep` 13 opens, *"the path argument could not be read"*. The binaries of `280ba9a` do the same.
+- **Reading:** the orphan is adopted by a process outside the session, so `aisme run` is no longer its
+  ancestor and Yama refuses the read (`ADR-09` rests on that ancestry).
+- **Harm today:** a daemonized helper cannot start in trap mode. **Bias:** conservative.
+  **Falsified by:** the same command delivering `sleep`'s opens.
+- **To amplify:** `PR_SET_CHILD_SUBREAPER` on `aisme run`, which keeps orphans its descendants, and
+  who reaps them then (point 52).
 
 ---
 
@@ -836,8 +946,8 @@ prints its own verdict:
 | M3 | **Measured 2026-12-23**, on the host, parsing only: the policy object under `aya-obj` 0.3.0 and 0.6.0 (`m3_parse/`) | written before the run: fails identically, because `type_size` is unchanged | **both `unexpected BTF type id 45`**; type 45 is a forward-declared key struct. An upgrade does not unblock `F2.WS.04` (point 16) |
 | M4 | The tracepoint offsets on each kernel | the verified constants | **baseline measured**: `cargo xtask vm probe` printed `MATCHES` for all five offsets on 5.4, 5.10 and 6.8 (2026-12-22, `vm/images/*.probe.log`, local). The comparison with a runtime reader waits for point 15's reader |
 | M5 | Boot-and-load of the eBPF object per kernel in an initramfs (point 17) | under 30 s per kernel | measured when point 17 is built, because the measurement is that build; aya's `test-distro` is where it starts |
-| M6 | Three `aisme run --trap-openat --escalate /tmp/m6-` sessions on ubuntu-24.04: a native `openat`, an i386 `open` through `int 0x80`, an x32 `openat` (`m6_compat_syscalls.sh`) | native `TRAPPED`; i386 `BYPASS`, since Ubuntu keeps IA32 emulation; x32 `n/a`, since Ubuntu does not build the x32 ABI | **First guest run, 2026-12-23: no verdict.** The Python harness cannot start under `--trap-openat` (point 45). **Rebuilt with a static probe and run on the host** (kernel 7.3, IA32 emulation on, x32 off; `aisme run` is user space only): native `TRAPPED`, **i386 `BYPASS`**, x32 `n/a`. Point 32 is a live hole; the guest run confirms it on 6.8 |
-| M8 | Trap-mode correctness on the host, where `aisme run` needs no BPF: `tools/sensor-study-batch/trap_probe.c` under `--trap-openat --escalate`, one route per run (points 31, 45, 47, 48, 49) | written before the run: `creat` and `uring` open with 0 asked; `nofollow` follows the link; `dir` refused; `fifo` hangs | **Measured 2026-12-23, as predicted:** `creat res=3`, `uring res=4`, both `0 asked`; `nofollow res=3` where outside a session it is `-40`; `dir res=-13`; `fifo` `exit 124` after the timeout. After the fix: `creat`, `uring` and `fifo` refused, `nofollow -40`, `dir` a descriptor |
+| M6 | Three `aisme run --trap-openat --escalate /tmp/m6-` sessions on ubuntu-24.04: a native `openat`, an i386 `open` through `int 0x80`, an x32 `openat` (`m6_compat_syscalls.sh`) | native `TRAPPED`; i386 `BYPASS`, since Ubuntu keeps IA32 emulation; x32 `n/a`, since Ubuntu does not build the x32 ABI | **First guest run, 2026-12-23: no verdict.** The Python harness cannot start under `--trap-openat` (point 45). **Rebuilt with a static probe and run on the host** (kernel 7.3, IA32 emulation on, x32 off; `aisme run` is user space only): native `TRAPPED`, **i386 `BYPASS`**, x32 `n/a`. Point 32 is a live hole; the guest run confirms it on 6.8. **Second guest run, 2026-12-23, kernel 6.8, binaries of `280ba9a`:** native `-13`, i386 and x32 `-38`, all refused, and no session ended (`exit 124`, point 52). A third run, with point 52's fix, is owed |
+| M8 | Trap-mode correctness on the host, where `aisme run` needs no BPF: `tools/sensor-study-batch/trap_probe.c` under `--trap-openat --escalate`, one route per run (points 31, 45, 47, 48, 49) | written before the run: `creat` and `uring` open with 0 asked; `nofollow` follows the link; `dir` refused; `fifo` hangs | **Measured 2026-12-23, as predicted:** `creat res=3`, `uring res=4`, both `0 asked`; `nofollow res=3` where outside a session it is `-40`; `dir res=-13`; `fifo` `exit 124` after the timeout. After the fix: `creat`, `uring` and `fifo` refused, `nofollow -40`, `dir` a descriptor. **Scripted 2026-12-30** as `m8_trap_host.sh`, with a `self` route (point 53): `M8: PASS`; the binaries of `280ba9a` fail on `self` alone |
 | M7 | A session's `socket(AF_VSOCK, …)` on a WSL2 guest (point 34) | succeeds, since no AISME hook names vsock | measured with `F3.EN.10`, which does not exist yet; until then point 34 is a design requirement |
 
 **Then, by area, each through `challenge-ampliar` in this order:**
@@ -907,6 +1017,14 @@ points 31–44.
   three `CRASHED` verdicts that measured nothing, and the script showed only six lines per session,
   so the reason was out of sight. Lessons: a control that fails says the harness failed, and the
   rebuilt script says `INCONCLUSIVE` then; and output is not truncated before it has been read.
+- *"The supervisor's loop ends when the last supervised process does."* **False before Linux 6.11**
+  (point 52). Every test had run on a newer kernel. Lesson: the lifetime of a kernel object is
+  measured on the oldest kernel that ships it, not on the developer's.
+- *"The supervisor reproduces an open as the caller asked for it"* (point 49). **False for
+  `/proc/self`**, which names whoever resolves it (point 53). Lesson: when one process acts for
+  another, each path whose meaning depends on the reader is a case of its own.
+- *This audit's first test for a process killed while held* passed with the defect in place, because
+  its two opens never overlapped. Lesson: a regression test is seen red before it is believed.
 
 **Verified as stated:** kunai orders events chronologically before delivery (point 7); rustinel ties
 process identity to the start time in clock ticks (`rustinel@4071bc0:src/utils/process.rs:92`) and
@@ -945,3 +1063,7 @@ verifies updates with minisign (point 20); tetragon enforces inline by return ov
     tried.
 15. That no other device or file type blocks the supervisor's reopen the way a FIFO does (point 48).
     Character devices that block on open, such as a modem line, were not tried.
+16. That no kernel in the matrix offers `uselib(2)`, which maps a file named by path (point 47). It
+    needs `CONFIG_USELIB`; the matrix's configurations were not read.
+17. That the filter builds and behaves the same on aarch64. Its lists and `open_request` are written
+    for it, and no aarch64 build was made.

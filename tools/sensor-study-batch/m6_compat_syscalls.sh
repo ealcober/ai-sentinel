@@ -30,6 +30,10 @@
 # So the control is checked first: when the native open is not asked, the two
 # foreign ABIs are INCONCLUSIVE, because the harness, not the ABI, failed.
 #
+# DID NOT END is its own verdict: a session whose program printed its result and
+# whose `aisme run` never printed `ended:`. On 6.8 that was the supervisor
+# waiting for a notification the kernel never sends (docs/24 point 52).
+#
 # Predicted before the first run (docs/23, M6), on 6.8 (ubuntu-24.04): native
 # asked 1; i386 returns a descriptor with 0 asked (BYPASS), because Ubuntu keeps
 # IA32 emulation; x32 is refused by the kernel with ENOSYS (n/a), because Ubuntu
@@ -224,8 +228,11 @@ echo "  probe: $(wc -c < "$W/m6-probe") bytes, sha256 $(sha256sum "$W/m6-probe" 
 
 for MODE in native i386 x32; do
   AISME_AGENTD_SOCKET="$W/a.sock" timeout 60 "$B/aisme" run --scope / --trap-openat --escalate /tmp/m6- \
-    -- "$W/m6-probe" "$MODE" "/tmp/m6-$MODE" > "$W/$MODE.log" 2>&1
+    -- "$W/m6-probe" "$MODE" "/tmp/m6-$MODE" > "$W/$MODE.out" 2> "$W/$MODE.log"
   echo "  exit $? ($MODE)" >> "$W/$MODE.log"
+  # The probe and the supervisor write at the same time: one file each, or a
+  # result line arrives with a denial in the middle of it.
+  cat "$W/$MODE.out" >> "$W/$MODE.log"
   # Every line but the Landlock banner and the session header: the probe opens
   # one file, so there is nothing to truncate, and nothing is.
   grep -vE '^landlock:|^session [0-9a-f]+ · ' "$W/$MODE.log" | sed 's/^/  '"$MODE"': /'
@@ -236,6 +243,7 @@ verdict() {
   RES=$(sed -n "s/^m6: $1 res=\([^ ]*\).*/\1/p" "$W/$1.log")
   ASKED=$(sed -n 's/.* ended: .* \([0-9]*\) asked$/\1/p' "$W/$1.log")
   if [ -z "$RES" ]; then echo "$1: CRASHED (no result line; the kernel may have refused the ABI with a signal)"
+  elif [ -z "$ASKED" ]; then echo "$1: DID NOT END (res $RES; the program finished and aisme run did not, so nothing was counted)"
   elif [ "${ASKED:-0}" -ge 1 ]; then echo "$1: TRAPPED (asked $ASKED, res $RES)"
   elif [ "${RES#-}" != "$RES" ] || [ "$RES" = "n/a" ]; then echo "$1: REFUSED (res $RES: the filter or the kernel refused the ABI)"
   else echo "$1: BYPASS (descriptor $RES, asked ${ASKED:-0})"
@@ -244,5 +252,5 @@ verdict() {
 echo "  M6: $(verdict native)"
 case "$(verdict native)" in
   "native: TRAPPED"*) for MODE in i386 x32; do echo "  M6: $(verdict $MODE)"; done ;;
-  *) echo "  M6: i386 and x32: INCONCLUSIVE - the native control was not asked, so the harness failed, not the ABI" ;;
+  *) echo "  M6: i386 and x32: INCONCLUSIVE - the native control was not counted as asked; its line above says why" ;;
 esac

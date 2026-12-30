@@ -10,8 +10,7 @@ closes, so an interrupted session resumes at the first step that is not done.
 - **`F0.ASSET.02` is sealed**, version 1.0.0 (`tests/fixtures/reference-trace/`). The owner chose
   remedy (A) for its 9.4 % optimistic bias (`docs/22` point 40). The offline re-derivation at 1.1.0
   follows that point's implementation.
-- **`docs/23` and `docs/24` study fourteen open projects**: 45 points, all `PENDIENTE`. The measurement
-  batch has run:
+- **`docs/23` and `docs/24` study fourteen open projects** in 54 points. The measurement batch has run:
   - **M1:** a file opened through `io_uring` reaches no sensor event (point 1);
   - **M2:** `fmod_ret` on `security_file_open` denies at L2 without a reboot on 5.10 and 6.8 (point 12);
   - **M3:** `F2.WS.04`'s BTF blocker is a forward-declared key type, not the aya version (point 16);
@@ -27,7 +26,7 @@ closes, so an interrupted session resumes at the first step that is not done.
 | `docs/20` | 10 `IMPLEMENTADO` | nothing |
 | `docs/21` | 2 `IMPLEMENTADO`, 5 `AMPLIADO` | points 3–6 are implemented as `docs/22` point 35; point 7 is already in `rec.sh` |
 | `docs/22` | 33 `AUDITADO`, 3 `IMPLEMENTADO`, 6 `AMPLIADO`, 1 `PENDIENTE` | implement 35, 36, 37, 40, 41, 42; amplify 43; audit 11, 38, 39 |
-| `docs/23` + `docs/24` | 45 `PENDIENTE` | amplify, holes in shipped code first |
+| `docs/23` + `docs/24` | 8 `AUDITADO`, 2 `BLOQUEO`, 44 `PENDIENTE` | step 1 closes the two blocked (32, 52); then amplify, in `docs/24`'s order |
 
 ---
 
@@ -37,13 +36,16 @@ closes, so an interrupted session resumes at the first step that is not done.
 
 - **Why:** on the host (kernel 7.3), the i386 open bypassed the trap before `docs/24` point 32 and
   is refused after it. The guest run on 6.8, with the shipped binaries, is the measurement of record.
+  The run of 2026-12-23 refused all three opens and never ended (`docs/24` point 52), so this run also
+  proves that a session ends on a kernel before 6.11.
 - **Who:** the owner.
 - **Commands:**
   ```bash
   sh tools/sensor-study-batch/build_m6_probe.sh --check
   cargo xtask vm run ubuntu-24.04 --with-dist -- "$(cat tools/sensor-study-batch/m6_compat_syscalls.sh)"
   ```
-- **Predicted:** native `TRAPPED`, i386 `REFUSED (res -38)`, x32 `REFUSED (res -38)`.
+- **Predicted:** native `TRAPPED`, i386 `REFUSED (res -38)`, x32 `REFUSED (res -38)`, and
+  `exit 0` for each session.
 - **Then:** the agent records the result in `docs/24` point 32 and the measurement table.
 
 ## Step 2 — Close the holes in shipped code: `docs/24` points 31, 32 and 45–49
@@ -55,10 +57,12 @@ closes, so an interrupted session resumes at the first step that is not done.
   refuses directory opens, so Python, `ls` and `find` cannot run. Point 47: `creat` and
   `open_by_handle_at` skip it. Point 48: a FIFO holds the supervisor. Point 49: flags such as
   `O_NOFOLLOW` are ignored. Point 46: the README says what the trap does and does not do.
-- **Amplified and implemented 2026-12-23.** Every acceptance holds on the host (M6, M8). Next:
-  `/challenge-revision docs/24` for these seven points, and the guest run of M6 (step 1).
+- **Implemented 2026-12-23, audited 2026-12-30.** Points 31 and 45–50 are `AUDITADO`; 32 waits for step
+  1. The audit found and closed point 53 (`/proc/self`) and wrote point 52's fix, which step 1 proves.
+  The plan is sealed for these points when step 1 passes.
 - **Found on the way:** `docs/24` point 50, a red `xtask` test since the fixture was sealed, fixed in
-  the same run; and point 51, a commit gate that runs no tests, open.
+  the same run; point 51, a commit gate that runs no tests, open; and point 54, a process that
+  outlives its parent is refused every open, open.
 
 ## Step 3 — Implement `docs/22`'s amplified points
 

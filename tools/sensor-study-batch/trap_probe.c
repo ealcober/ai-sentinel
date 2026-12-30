@@ -10,6 +10,8 @@
 //   nofollow  open(path, O_RDONLY | O_NOFOLLOW)          docs/24 point 49
 //   uring     one IORING_OP_OPENAT through raw io_uring  docs/24 point 31
 //   dir       open(path, O_RDONLY | O_DIRECTORY)         docs/24 point 45
+//   self      read "Pid:" from path; res is 1 when it is this process's, 0 when
+//             it is another's (path: /proc/self/status)  docs/24 point 53
 //
 // It runs under `aisme run --trap-openat` on the host: that mode is Landlock
 // and seccomp in user space, with no BPF, as GATE F2's enforcement lines are.
@@ -21,6 +23,7 @@
 #include <fcntl.h>
 #include <linux/io_uring.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
@@ -58,9 +61,19 @@ static long uring_open(const char *path) {
     return cqe->res;
 }
 
+static long pid_is_mine(const char *path) {
+    char buf[4096];
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    ssize_t n = read(fd, buf, sizeof buf - 1);
+    buf[n > 0 ? n : 0] = 0;
+    const char *line = strstr(buf, "\nPid:");
+    return line && atoi(line + 5) == getpid();
+}
+
 int main(int argc, char **argv) {
     if (argc < 3) {
-        fprintf(stderr, "usage: trap-probe creat|fifo|nofollow|uring|dir <path>\n");
+        fprintf(stderr, "usage: trap-probe creat|fifo|nofollow|uring|dir|self <path>\n");
         return 2;
     }
     const char *mode = argv[1], *path = argv[2];
@@ -69,6 +82,7 @@ int main(int argc, char **argv) {
     else if (!strcmp(mode, "fifo")) r = open(path, O_RDONLY);
     else if (!strcmp(mode, "nofollow")) r = open(path, O_RDONLY | O_NOFOLLOW);
     else if (!strcmp(mode, "dir")) r = open(path, O_RDONLY | O_DIRECTORY);
+    else if (!strcmp(mode, "self")) r = pid_is_mine(path);
     else if (!strcmp(mode, "uring")) r = uring_open(path);
     else {
         fprintf(stderr, "trap-probe: unknown mode %s\n", mode);

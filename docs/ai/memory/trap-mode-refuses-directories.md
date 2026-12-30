@@ -1,6 +1,6 @@
 ---
 name: trap-mode-refuses-directories
-description: A harness under `aisme run --trap-openat` checks its control arm first and uses a static probe; trap mode refused directory opens once, and Python could not start
+description: A harness under `aisme run --trap-openat` checks its control arm first and uses a static probe, because a refused shape can keep the harness itself from starting
 type: domain
 ---
 
@@ -17,7 +17,7 @@ allowlist (`docs/24` point 45). When it was refused, measured on the host on 202
 
 Python's importer lists directories, so it could not start. With directories reproduced, the same
 commands exit 0. A redirect such as `> /dev/null` inside the session still fails, because every
-write is refused, and so does an open of a FIFO (`docs/24` point 48).
+write is refused, and so does an open of a FIFO without `O_NONBLOCK` (`docs/24` point 48).
 
 **Why it matters:** a harness written in Python fails in every arm, the control included, and
 prints denials that look like the thing being measured. `docs/24` M6's first guest run printed three

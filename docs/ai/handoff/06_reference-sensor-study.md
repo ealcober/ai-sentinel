@@ -19,7 +19,8 @@ to read it.
 ## In flight
 
 **M6 in a guest** (`docs/25` step 1). On the host the i386 open bypassed the trap and, with `docs/24`
-point 32's filter, is refused; the guest run on 6.8 is owed.
+point 32's filter, is refused. The guest run of 2026-12-23 refused it too, and never ended (point
+52); with that fixed, the run is owed again.
 The rebuilt script embeds a static probe (sha256 `5a98d31ec1573b15`); `build_m6_probe.sh --check`
 says whether the embedded bytes still match `m6_probe.c`.
 

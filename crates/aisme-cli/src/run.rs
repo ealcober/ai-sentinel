@@ -557,16 +557,25 @@ pub fn run(args: &[String]) -> u8 {
         ),
     }
 
+    // Reaped as soon as it exits, on a thread of its own: before Linux 6.11 the
+    // kernel keeps a process in the filter until it is reaped, so a wait placed
+    // after the loop below would wait for a loop that waits for it (`docs/24`
+    // point 52).
     let mut child = supervised.child;
+    let waiter = std::thread::spawn(move || child.wait());
     if let (Some(listener), Some(socket)) = (supervised.listener, socket.as_ref()) {
         supervise(&listener, socket, id);
     }
     // The loop above returns when the last process under the filter is gone, so
     // this does not block for long. An unfiltered session waits here instead.
-    match child.wait() {
-        Ok(status) => platform::exit_like(status),
-        Err(e) => {
+    match waiter.join() {
+        Ok(Ok(status)) => platform::exit_like(status),
+        Ok(Err(e)) => {
             eprintln!("aisme run: waiting for the command: {e}");
+            1
+        }
+        Err(_) => {
+            eprintln!("aisme run: waiting for the command: the waiting thread panicked");
             1
         }
     }

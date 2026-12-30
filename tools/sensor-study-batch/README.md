@@ -12,7 +12,7 @@ nothing.
 | M2 | Can `fmod_ret` on `security_file_open` deny an open without `bpf` in the active LSM list? (point 12) | guest, no AISME binary | `m2_fmod_ret.sh` |
 | M3 | Is `F2.WS.04`'s `unexpected BTF type id 45` aya-obj 0.3.0's, or the object's? (point 16) | host: parsing only, no `bpf(2)` call | `m3_parse/` |
 | M6 | Does an open made through another syscall ABI (i386 `int 0x80`, x32) escape `aisme run --trap-openat`'s escalate trap? (point 32) | guest, with the AISME binaries | `m6_compat_syscalls.sh`, which embeds `m6_probe.c` |
-| M8 | Does each other route to a path (`creat`, `io_uring`, `O_NOFOLLOW` on a link, a directory, a FIFO) behave under `--trap-openat` as the subset says? (points 31, 45, 47, 48, 49) | host: `aisme run` is Landlock and seccomp, no BPF | `trap_probe.c` |
+| M8 | Does each other route to a path (`creat`, `io_uring`, `O_NOFOLLOW` on a link, a directory, a FIFO) behave under `--trap-openat` as the subset says? (points 31, 45, 47, 48, 49, 53) | host: `aisme run` is Landlock and seccomp, no BPF | `m8_trap_host.sh`, with `trap_probe.c` |
 
 M4, the tracepoint offsets on each kernel, is already measured by `cargo xtask vm probe`. M5, the
 initramfs kernel matrix, is measured when `docs/23` point 17 is built, because the measurement is
@@ -54,20 +54,13 @@ cargo +stable run -q --release --manifest-path tools/sensor-study-batch/m3_parse
   crates/aisme-ebpf-policy/target/bpfel-unknown-none/release/aisme-ebpf-policy
 ```
 
-M8 runs on the host, as GATE F2's enforcement lines do: trap mode loads no BPF. One probe per run,
-against a daemon started by hand, with the route and the session's `ended:` line read together:
+M8 runs on the host as an ordinary user, as GATE F2's enforcement lines do: trap mode loads no BPF.
+It opens one path per session and compares each answer with the one the subset promises:
 
 ```bash
-gcc -O1 -static -Wall -Wextra -Werror -o /tmp/trap-probe tools/sensor-study-batch/trap_probe.c
-B=target/x86_64-unknown-linux-gnu/release; W=$(mktemp -d); mkdir -p "$W/wal" "$W/scope"
-"$B/aisme-agentd" --run "$W/wal" --serve-ipc "$W/a.sock" > "$W/agentd.log" 2>&1 &
-AISME_AGENTD_SOCKET="$W/a.sock" timeout 10 "$B/aisme" run --scope "$W/scope" --trap-openat \
-  --escalate "$W/scope/esc-" -- /tmp/trap-probe creat "$W/scope/esc-creat"
+cargo build --release -p aisme-cli -p aisme-agentd
+bash tools/sensor-study-batch/m8_trap_host.sh        # a directory argument tests other binaries
 ```
-
-The other modes are `uring`, `nofollow` (on a symbolic link), `dir` and `fifo` (on a FIFO outside
-the escalate prefix, which is the case that reaches the reopen). Each prints `probe: <mode> res=<n>`,
-and `aisme run` prints the session's `ended: … delivered, … denied, … asked`.
 
 `m3_parse` is not a workspace member and has its own `[workspace]` table. It needs `cargo +stable`
 because aya-obj 0.6 declares `rust-version` 1.98, and the repository pins 1.97.1.
@@ -79,11 +72,13 @@ because aya-obj 0.6 declares `rust-version` 1.98, and the repository pins 1.97.1
 | M1 | `GAP`: the `io_uring` open read the file, and the sensor recorded nothing for it. `COVERED`: the sensor recorded it. `SKIP`: `io_uring` is unavailable, or its open failed. `FAIL`: the control open was not sensed. |
 | M2 | `DENIES`: `m2-target` refused while attached, `cat` not, and both read again once detached. `LOADS, DOES NOT DENY`. `REFUSED at load` or `REFUSED at attach`, with errno and the verifier's last lines. `INCONCLUSIVE`: a control failed. |
 | M3 | one line per aya-obj version: `parsed`, with its maps, or `ERROR` with the full error chain |
-| M6 | the native control first: `TRAPPED` (the supervisor was asked) or not. When it is not, i386 and x32 are `INCONCLUSIVE`, because the harness failed, not the ABI. Otherwise one line per ABI: `TRAPPED`, `BYPASS` (a descriptor with 0 asked), `REFUSED` (a negative `res`: the filter or the kernel refused the ABI), `CRASHED` (no result line) |
+| M6 | the native control first: `TRAPPED` (the supervisor was asked) or not. When it is not, i386 and x32 are `INCONCLUSIVE`, because the harness failed, not the ABI. Otherwise one line per ABI: `TRAPPED`, `BYPASS` (a descriptor with 0 asked), `REFUSED` (a negative `res`: the filter or the kernel refused the ABI), `CRASHED` (no result line), `DID NOT END` (a result, and an `aisme run` that never finished) |
+| M8 | one line per route: `ok`, `WRONG`, or `DID NOT END`; then `PASS` or `FAIL` |
 
 ## Exit codes
 
 The guest scripts always exit 0, because `vm run` reports the guest's output and the verdict is the
 line. `m3-parse` exits 0 when both parses ran, whatever they said, and 2 on a usage or read error.
-`build_m6_probe.sh` exits 0 when it embedded the probe or, with `--check`, when the embedded probe
+`m8_trap_host.sh` exits 0 when every route answers as expected, 1 when one does not, and 2 when it
+could not run. `build_m6_probe.sh` exits 0 when it embedded the probe or, with `--check`, when the embedded probe
 matches; 1 when `--check` finds a difference; 2 without `gcc` or outside the repository.

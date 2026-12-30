@@ -450,8 +450,9 @@ the lesson for any new filter.
 - **Proposal:** `F3.PT.03` states it: policy prefixes and recorded paths are relative to the
   session's mount-namespace root, and a path seen under a `chroot` is recorded with both forms, so a
   `chroot` cannot make a protected path read as another.
-- **Falsified by:** a session that cannot `chroot`, which `aisme run`'s sessions cannot without
-  `CAP_SYS_CHROOT`. The point then matters for agents in containers.
+- **Falsified by:** a session that cannot `chroot`. An `aisme run` session can, inside a user namespace
+  of its own: measured on the host 2026-12-30, and a file protected by a trap-mode rule stayed refused
+  after it. The point is about what is recorded.
 
 ## Point 41 — A policy rule carries the examples it must and must not match, checked at compile time
 

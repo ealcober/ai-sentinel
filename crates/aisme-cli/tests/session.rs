@@ -921,6 +921,80 @@ fn a_rule_holds_after_the_program_tries_to_rename_the_file() {
     assert_eq!(intact.as_deref(), Some(&b"SECRET"[..]), "the file moved");
 }
 
+/// A supervised program cannot drop the rules it runs under by registering its
+/// own session again, nor answer for its supervisor (`docs/27` points 1 and 2).
+///
+/// This test is also the program: run again inside the session, with the file
+/// named in its environment, it says what the daemon answered it.
+#[test]
+fn a_supervised_program_cannot_speak_for_its_supervisor() {
+    use std::io::{BufRead as _, Write as _};
+
+    const FILE: &str = "AISME_TEST_SPEAKS_FOR_ITS_SUPERVISOR";
+    if let Some(file) = std::env::var_os(FILE) {
+        let own = std::fs::read_to_string("/proc/self/cgroup").expect("the cgroup");
+        let hex = own.trim().rsplit("/aisme-").next().expect("a session");
+        let id = u64::from_str_radix(&hex[..16], 16).expect("a session id");
+        let id = i64::from_ne_bytes(id.to_ne_bytes());
+        let socket = std::env::var_os("AISME_AGENTD_SOCKET").expect("the socket");
+        let mut socket = std::os::unix::net::UnixStream::connect(socket).expect("connect");
+        let mut replies = std::io::BufReader::new(socket.try_clone().expect("clone"));
+        for (method, extra) in [
+            ("registerSession", r#""trapping":true,"escalate":[]"#),
+            ("decideOpen", r#""pid":1,"path":"/etc/forged""#),
+        ] {
+            let request = format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"{method}","params":{{"session_id":{id},{extra}}}}}"#
+            );
+            writeln!(socket, "{request}").expect("ask");
+            let mut reply = String::new();
+            replies.read_line(&mut reply).expect("the answer");
+            println!("ANSWER {}", reply.trim());
+        }
+        println!("OPEN {:?}", std::fs::read_to_string(file).ok());
+        return;
+    }
+    if !delegation_available() {
+        eprintln!("SKIP: this host does not delegate a cgroup subtree to us");
+        return;
+    }
+    let (dir, _) = a_denied_file("speaks", "/nowhere");
+    let Some((mut server, socket)) = daemon("speaks") else {
+        eprintln!("SKIP: aisme-agentd could not be started");
+        return;
+    };
+    let mut named = std::ffi::OsString::from(format!("{FILE}="));
+    named.push(dir.join("real/kept/f"));
+    let itself = std::env::current_exe().expect("this test");
+    let prefix = dir.join("real/kept");
+    let (stdout, _, asked) = trapped(
+        &socket,
+        &dir.join("real"),
+        Some(&prefix),
+        &[
+            "/usr/bin/env".as_ref(),
+            &named,
+            itself.as_os_str(),
+            "--exact".as_ref(),
+            "a_supervised_program_cannot_speak_for_its_supervisor".as_ref(),
+            "--nocapture".as_ref(),
+        ],
+    );
+    let _ = server.kill();
+    let _ = server.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(stdout.contains("already registered"), "{stdout}");
+    assert!(
+        stdout.contains("no such session on this connection"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("OPEN None"), "{stdout}");
+    assert_eq!(
+        asked, 1,
+        "the open was not decided by the session's own rules"
+    );
+}
+
 /// `${workspace}` means the directory, whichever name the operator reached it by
 /// (`docs/26` point 2).
 #[test]

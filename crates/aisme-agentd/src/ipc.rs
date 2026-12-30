@@ -335,7 +335,17 @@ impl Supervision {
 /// session, this call is the **only** thing that tells the daemon an action
 /// happened, so dropping the record here would make the WAL silent about
 /// everything a supervised session did.
-fn decide_open(request: &rpc::Request, supervision: &Supervision) -> String {
+///
+/// **Only the connection that registered the session may ask** (`docs/27` point
+/// 2). `supervises` is that registration. The supervised program runs as the
+/// same user and reads its own session id in `/proc/self/cgroup`, so neither
+/// tells it apart from its supervisor; the connection does, and it is the
+/// supervisor's own.
+fn decide_open(
+    request: &rpc::Request,
+    supervises: Option<u64>,
+    supervision: &Supervision,
+) -> String {
     use aisme_ebpf_common::Verdict;
 
     let Some(Value::Int(raw)) = request.params.get("session_id") else {
@@ -346,6 +356,17 @@ fn decide_open(request: &rpc::Request, supervision: &Supervision) -> String {
         );
     };
     let session_id = u64::from_ne_bytes(raw.to_ne_bytes());
+    // An unregistered session is not a session this daemon is supervising, and
+    // answering it would be answering for a policy nobody bound to it. Checked
+    // before the open is recorded: a caller that is not the supervisor did not
+    // see an open, and would be writing the session's record for it.
+    if supervises != Some(session_id) {
+        return rpc::error(
+            request.id,
+            ErrorCode::InvalidParams,
+            "no such session on this connection; register it before asking",
+        );
+    }
     let Some(path) = request.params.get("path").and_then(Value::as_str) else {
         return rpc::error(
             request.id,
@@ -373,8 +394,8 @@ fn decide_open(request: &rpc::Request, supervision: &Supervision) -> String {
         _ => None,
     };
 
-    // Recorded before it is judged: an open the daemon refused to answer is
-    // still an open that happened.
+    // Recorded before it is judged: an open that is denied is still an open
+    // that happened.
     record_open(supervision, session_id, actor, actor_parent, path);
 
     let facts = supervision.sessions.lock().ok().and_then(|sessions| {
@@ -388,8 +409,8 @@ fn decide_open(request: &rpc::Request, supervision: &Supervision) -> String {
         })
     });
     let Some((tty, escalate, unattended, policy)) = facts else {
-        // An unregistered session is not a session this daemon is supervising,
-        // and answering it would be answering for a policy nobody bound to it.
+        // The registration is gone or cannot be read. Without its policy there
+        // is no verdict to give, and the supervisor denies on an error.
         return rpc::error(
             request.id,
             ErrorCode::InvalidParams,
@@ -633,10 +654,14 @@ fn declare_tool_call(
 /// worth having: `rmdir` is then reachable only for an `aisme-<16 hex>`
 /// directory, never for a slice, a scope, or the delegated root itself.
 ///
+/// **And it must be this session's name** (`docs/27` point 1). The kernel sensor
+/// attributes by cgroup, so a registration that named another session's
+/// directory would move that session's events to the id it chose.
+///
 /// # Errors
 ///
 /// The first rule the path breaks, in the words the caller needs.
-fn checked_session_cgroup(path: &str) -> Result<String, &'static str> {
+fn checked_session_cgroup(path: &str, session_id: u64) -> Result<String, &'static str> {
     // The unified hierarchy's mount point. A cgroup path outside it is not a
     // cgroup, whatever it is named.
     const ROOT: &str = "/sys/fs/cgroup/";
@@ -664,6 +689,9 @@ fn checked_session_cgroup(path: &str) -> Result<String, &'static str> {
     };
     if id.len() != 16 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("the last component of cgroup must be aisme-<16 hex>");
+    }
+    if id != format!("{session_id:016x}") {
+        return Err("cgroup must be the directory of the session being registered");
     }
     Ok(path.to_owned())
 }
@@ -902,6 +930,43 @@ fn escalate_prefixes(typed: &str) -> Vec<String> {
     prefixes
 }
 
+/// Keep what a session declared, for as long as it runs: `decideOpen` needs it
+/// and the supervisor that will call it is a different process from this one.
+///
+/// **An id registers once** (`docs/27` point 1). The supervised program can read
+/// its own id and reach this socket, and a second registration that replaced the
+/// first would let it drop the rules it runs under. The check and the insertion
+/// share one lock, so two registrations cannot both be first.
+///
+/// # Errors
+///
+/// The id is registered already, or the table cannot be written: a session
+/// accepted without its facts would be refused every open it makes.
+fn keep_facts(
+    supervision: &Supervision,
+    registered: &Registered,
+    policy: Option<std::sync::Arc<aisme_core::policy::CompiledPolicy>>,
+) -> Result<(), &'static str> {
+    use std::collections::btree_map::Entry;
+
+    let mut sessions = supervision
+        .sessions
+        .lock()
+        .map_err(|_| "the daemon cannot keep this session's facts")?;
+    match sessions.entry(registered.session_id) {
+        Entry::Occupied(_) => Err("this session is already registered"),
+        Entry::Vacant(slot) => {
+            slot.insert(SessionFacts {
+                tty: registered.tty.clone(),
+                escalate: registered.escalate.clone(),
+                unattended: registered.unattended.clone(),
+                policy,
+            });
+            Ok(())
+        }
+    }
+}
+
 fn register_session(
     request: &rpc::Request,
     peer: &Peer,
@@ -914,20 +979,23 @@ fn register_session(
     // is `aisme run` and never this daemon (`docs/11` point 1, `docs/12`). What
     // the daemon needs is what the session declares about itself, and a
     // `decideOpen` call when a held open needs a verdict.
-    let Some(Value::Int(session_id)) = request.params.get("session_id") else {
+    let Some(Value::Int(raw)) = request.params.get("session_id") else {
         return rpc::error(
             request.id,
             ErrorCode::InvalidParams,
             "session_id must be an integer",
         );
     };
+    // The codec has no unsigned integer and a session id is an opaque token:
+    // the same bits go back out.
+    let session_id = u64::from_ne_bytes(raw.to_ne_bytes());
     // The one place in this protocol where a client's string becomes a
     // filesystem operation, so it is constrained before it is stored rather
     // than before it is used: a value that reaches the struct has already been
     // checked, and no later caller has to remember to.
     let cgroup = match request.params.get("cgroup") {
         None => None,
-        Some(Value::Str(path)) => match checked_session_cgroup(path) {
+        Some(Value::Str(path)) => match checked_session_cgroup(path, session_id) {
             Ok(path) => Some(path),
             Err(why) => return rpc::error(request.id, ErrorCode::InvalidParams, why),
         },
@@ -962,10 +1030,8 @@ fn register_session(
             }
         }
     };
-    ancillary.registered = Some(Registered {
-        // The codec has no unsigned integer and a session id is an opaque
-        // token: the same bits go back out.
-        session_id: u64::from_ne_bytes(session_id.to_ne_bytes()),
+    let registered = Registered {
+        session_id,
         // Absent is a session with no terminal, which is a real state: the
         // adjudicator answers with its timeout default rather than prompting
         // into nothing (`F2.WS.06`).
@@ -993,21 +1059,9 @@ fn register_session(
             .and_then(Value::as_str)
             .map(ToOwned::to_owned),
         cgroup,
-    });
-    // Kept for as long as the session runs, because `decideOpen` needs them and
-    // the supervisor that will call it is a different process from this one.
-    if let (Ok(mut sessions), Some(registered)) =
-        (supervision.sessions.lock(), ancillary.registered.as_ref())
-    {
-        sessions.insert(
-            registered.session_id,
-            SessionFacts {
-                tty: registered.tty.clone(),
-                escalate: registered.escalate.clone(),
-                unattended: registered.unattended.clone(),
-                policy: compiled,
-            },
-        );
+    };
+    if let Err(why) = keep_facts(supervision, &registered, compiled) {
+        return rpc::error(request.id, ErrorCode::InvalidParams, why);
     }
     // **Watched before it is answered.** `aisme run` starts the command only
     // after reading this answer, so a watch written here precedes the
@@ -1015,16 +1069,11 @@ fn register_session(
     // would race it (`docs/19` point 2). A session the sensor could not watch
     // is told so — it runs, enforced as before, and is not reported observed.
     let sensor = supervision.sensor.lock().ok().and_then(|s| s.clone());
-    let observed = sensor.map(|sensor| {
-        match ancillary
-            .registered
-            .as_ref()
-            .and_then(|r| r.cgroup.as_deref().map(|c| (r, c)))
-        {
-            Some((registered, cgroup)) => sensor.observe(cgroup, registered.session_id),
-            None => Err("the session has no cgroup, which is what the sensor watches".to_owned()),
-        }
+    let observed = sensor.map(|sensor| match registered.cgroup.as_deref() {
+        Some(cgroup) => sensor.observe(cgroup, session_id),
+        None => Err("the session has no cgroup, which is what the sensor watches".to_owned()),
     });
+    ancillary.registered = Some(registered);
     let mut result =
         std::collections::BTreeMap::from([("outcome".to_owned(), Value::string("accepted"))]);
     match observed {
@@ -1079,7 +1128,7 @@ pub fn serve_line(
         // held open (`docs/11` point 1). The daemon decides; the session
         // enforces, because only an ancestor may read a held open's path
         // without a capability.
-        Method::DecideOpen => decide_open(&request, supervision),
+        Method::DecideOpen => decide_open(&request, ancillary.supervises, supervision),
         // `F2.WS.04`. The loader publishes, then tells the daemon the number.        // It carries no descriptor: `agentd` holds no policy-map fd of any
         // kind, because `SCM_RIGHTS` would leave its empty
         // `CapabilityBoundingSet=` decorative (`F1.RT.07`).
@@ -1168,6 +1217,9 @@ pub struct Ancillary {
     /// Set by the handler when that descriptor registered a session. The caller
     /// takes it and starts answering notifications for it.
     pub registered: Option<Registered>,
+    /// The session this connection registered, set by the reader: the only one
+    /// it may call `decideOpen` for (`docs/27` point 2).
+    pub supervises: Option<u64>,
 }
 
 /// Read line-framed requests, keeping any descriptor sent alongside one.
@@ -1379,6 +1431,7 @@ fn serve_connection(
     let mut writer = stream.try_clone()?;
     // Held so the descriptor `requests` reads from stays open.
     let _stream = stream;
+    let mut supervises = None;
     {
         while let Some((line, received)) = requests.next()? {
             if line.trim().is_empty() {
@@ -1387,6 +1440,7 @@ fn serve_connection(
             let mut ancillary = Ancillary {
                 received,
                 registered: None,
+                supervises,
             };
             // **The generation is copied in and written back, never held
             // across the request.** `serve_line` can block for the length of an
@@ -1437,6 +1491,7 @@ fn serve_connection(
                 eprintln!("ipc: a request carried a descriptor no method takes; it was closed");
             }
             if let Some(session) = ancillary.registered.take() {
+                supervises = Some(session.session_id);
                 on_session(session);
             }
         }
@@ -1944,6 +1999,14 @@ mod tests {
         .unwrap()
     }
 
+    /// What a connection that registered `session_id` carries.
+    fn supervisor_of(session_id: u64) -> Ancillary {
+        Ancillary {
+            supervises: Some(session_id),
+            ..Ancillary::default()
+        }
+    }
+
     /// Ask `decideOpen` about one path, and return the wire verdict.
     fn verdict_for(supervision: &Supervision, id: i64, path: &str) -> Option<i64> {
         let line = format!(
@@ -1955,7 +2018,7 @@ mod tests {
             OWNER,
             &mut Declarations::new(),
             &mut None,
-            &mut Ancillary::default(),
+            &mut supervisor_of(u64::from_ne_bytes(id.to_ne_bytes())),
             supervision,
         ))
         .unwrap()
@@ -2026,7 +2089,7 @@ mod tests {
         drop(b);
         let mut carried = Ancillary {
             received: Some(std::os::fd::OwnedFd::from(a)),
-            registered: None,
+            ..Ancillary::default()
         };
         let answer = json::parse(&serve_line(
             line,
@@ -2106,7 +2169,7 @@ mod tests {
             OWNER,
             &mut Declarations::new(),
             &mut None,
-            &mut Ancillary::default(),
+            &mut supervisor_of(7),
             &supervision,
         );
 
@@ -2150,7 +2213,7 @@ mod tests {
             OWNER,
             &mut Declarations::new(),
             &mut None,
-            &mut Ancillary::default(),
+            &mut supervisor_of(7),
             &supervision,
         );
 
@@ -2400,7 +2463,7 @@ mod tests {
                 OWNER,
                 &mut Declarations::new(),
                 &mut None,
-                &mut Ancillary::default(),
+                &mut supervisor_of(7),
                 &supervision,
             ))
             .unwrap()
@@ -2449,13 +2512,16 @@ mod tests {
         }
     }
 
+    /// `aisme-0123456789abcdef`, the session the cgroup tests register.
+    const ID: i64 = 0x0123_4567_89ab_cdef;
+
     fn register_sensed(
         sensor: Option<std::sync::Arc<Recording>>,
         cgroup: Option<&str>,
     ) -> json::Value {
         let extra = cgroup.map_or_else(String::new, |c| format!(r#","cgroup":"{c}""#));
         let line = format!(
-            r#"{{"jsonrpc":"2.0","id":1,"method":"registerSession","params":{{"session_id":7{extra}}}}}"#
+            r#"{{"jsonrpc":"2.0","id":1,"method":"registerSession","params":{{"session_id":{ID}{extra}}}}}"#
         );
         let supervision = Supervision::new(None);
         if let Some(sensor) = sensor {
@@ -2493,7 +2559,10 @@ mod tests {
         });
         let watched = register_sensed(Some(std::sync::Arc::clone(&sensor)), Some(cgroup));
         assert_eq!(watched.get("observed"), Some(&json::Value::Bool(true)));
-        assert_eq!(*sensor.calls.lock().unwrap(), vec![(cgroup.to_owned(), 7)]);
+        assert_eq!(
+            *sensor.calls.lock().unwrap(),
+            vec![(cgroup.to_owned(), 0x0123_4567_89ab_cdef)]
+        );
 
         // A sensor that could not: the session is accepted, and told why.
         let refusing = std::sync::Arc::new(Recording {
@@ -2520,6 +2589,83 @@ mod tests {
         let unwatched = register_sensed(Some(std::sync::Arc::clone(&bare)), None);
         assert_eq!(unwatched.get("observed"), Some(&json::Value::Bool(false)));
         assert!(bare.calls.lock().unwrap().is_empty());
+    }
+
+    /// **An id registers once**, and a refused registration changes nothing: the
+    /// first session keeps its rules, the sensor is not told, and no session
+    /// reaches the caller (`docs/27` point 1).
+    #[test]
+    fn a_session_id_registers_once_and_the_second_changes_nothing() {
+        let supervision = Supervision::new(None);
+        let sensor = std::sync::Arc::new(Recording {
+            calls: std::sync::Mutex::new(Vec::new()),
+            answer: Ok(()),
+        });
+        supervision.sensing(std::sync::Arc::clone(&sensor) as _);
+        let cgroup = r#","cgroup":"/sys/fs/cgroup/user.slice/aisme-0123456789abcdef""#;
+        let first = format!(r#"{cgroup},"unattended":"d","escalate":["/etc/shadow"]"#);
+        let accepted = register_with(&supervision, ID, &first);
+        assert!(accepted.get("result").is_some(), "{accepted:?}");
+        assert_eq!(verdict_for(&supervision, ID, "/etc/shadow"), Some(3));
+
+        let mut second = Ancillary::default();
+        let line = format!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"registerSession","params":{{"session_id":{ID}{cgroup},"escalate":[]}}}}"#
+        );
+        let refused = serve_line(
+            &line,
+            &agent(),
+            OWNER,
+            &mut Declarations::new(),
+            &mut None,
+            &mut second,
+            &supervision,
+        );
+        assert!(refused.contains("already registered"), "{refused}");
+        assert!(second.registered.is_none(), "the caller was handed it");
+        assert_eq!(sensor.calls.lock().unwrap().len(), 1, "watched again");
+        assert_eq!(
+            verdict_for(&supervision, ID, "/etc/shadow"),
+            Some(3),
+            "the second registration replaced the rules of the first"
+        );
+    }
+
+    /// `decideOpen` from any connection but the one that registered the session
+    /// is refused, and leaves no record (`docs/27` point 2).
+    #[test]
+    fn only_the_registering_connection_may_ask_and_another_leaves_no_record() {
+        use aisme_core::sensor::{EventBatch, Sensor as _};
+
+        let (mut sensor, tx) = crate::declare::DeclarationSensor::new();
+        let supervision = Supervision::new(None);
+        supervision.observing(tx);
+        register_with(&supervision, 7, "");
+        register_with(&supervision, 8, "");
+
+        let line = r#"{"jsonrpc":"2.0","id":1,"method":"decideOpen","params":{"session_id":7,"pid":1,"path":"/etc/forged"}}"#;
+        let mut ask = |mut on: Ancillary| {
+            let answer = serve_line(
+                line,
+                &agent(),
+                OWNER,
+                &mut Declarations::new(),
+                &mut None,
+                &mut on,
+                &supervision,
+            );
+            let mut batch = EventBatch::with_capacity(4);
+            let recorded = sensor
+                .poll(&mut batch, std::time::Duration::ZERO)
+                .expect("poll");
+            (
+                json::parse(&answer).unwrap().get("error").is_some(),
+                recorded,
+            )
+        };
+        assert_eq!(ask(Ancillary::default()), (true, 0), "no registration");
+        assert_eq!(ask(supervisor_of(8)), (true, 0), "another session's");
+        assert_eq!(ask(supervisor_of(7)), (false, 1), "the control");
     }
 
     /// The one place a client's string becomes a filesystem operation, and the
@@ -2552,9 +2698,13 @@ mod tests {
                 "/sys/fs/cgroup/user.slice//aisme-0123456789abcdef",
                 "an empty component",
             ),
+            (
+                "/sys/fs/cgroup/user.slice/aisme-0123456789abcdee",
+                "another session's directory",
+            ),
         ] {
             let line = format!(
-                r#"{{"jsonrpc":"2.0","id":1,"method":"registerSession","params":{{"session_id":7,"cgroup":"{cgroup}"}}}}"#
+                r#"{{"jsonrpc":"2.0","id":1,"method":"registerSession","params":{{"session_id":{ID},"cgroup":"{cgroup}"}}}}"#
             );
             let mut carried = Ancillary::default();
             let answer = json::parse(&serve_line(
@@ -2578,7 +2728,7 @@ mod tests {
         }
 
         let line = format!(
-            r#"{{"jsonrpc":"2.0","id":1,"method":"registerSession","params":{{"session_id":7,"cgroup":"{root}"}}}}"#
+            r#"{{"jsonrpc":"2.0","id":1,"method":"registerSession","params":{{"session_id":{ID},"cgroup":"{root}"}}}}"#
         );
         let mut carried = Ancillary::default();
         let accepted = json::parse(&serve_line(
@@ -2613,7 +2763,7 @@ mod tests {
         drop(b);
         let mut carried = Ancillary {
             received: Some(std::os::fd::OwnedFd::from(a)),
-            registered: None,
+            ..Ancillary::default()
         };
         let refused = json::parse(&serve_line(
             r#"{"jsonrpc":"2.0","id":1,"method":"registerSession","params":{"session_id":7}}"#,
@@ -2930,28 +3080,21 @@ mod tests {
     /// so the test costs milliseconds rather than the ten seconds it is about.
     #[test]
     fn a_blocked_adjudication_does_not_freeze_the_daemon() {
-        let (path, supervision) = server("ipc-prompt");
+        let (path, _supervision) = server("ipc-prompt");
 
         // A terminal nobody is typing into, yet.
         let (mut master, tty) = scratch_pty();
 
-        let escalating = parsed(
-            "[[rule]]\nid = \"e\"\ngroup = \"CREDENTIALS\"\nmatch = { path_under = \"/etc/shadow\" }\nverdict = \"escalate\"\n",
-        );
-        let compiled = compile_for_session(&escalating, Some("/tmp"), Peer::from_current_uid().uid)
-            .expect("the test policy binds");
-        supervision.sessions.lock().unwrap().insert(
-            9,
-            SessionFacts {
-                tty: Some(tty),
-                escalate: Vec::new(),
-                unattended: None,
-                policy: Some(std::sync::Arc::new(compiled)),
-            },
-        );
-
-        // This connection will sit inside `ask_a_human` until a key is typed.
+        // This connection registers its session, as `aisme run` does, and will
+        // then sit inside `ask_a_human` until a key is typed.
         let prompting = connect(&path);
+        let registered = ask(
+            &prompting,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"registerSession","params":{{"session_id":9,"trapping":true,"tty":"{tty}","escalate":["/etc/shadow"]}}}}"#
+            ),
+        );
+        assert!(registered.get("result").is_some(), "{registered:?}");
         let waiting = std::thread::spawn(move || {
             ask(
                 &prompting,

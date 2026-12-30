@@ -1119,7 +1119,7 @@ whole life.
 - The existing five are unchanged.
 - **Acceptance:** `cargo test -p aisme-linux resolve::` reports 7 passed. In point 4's guest run,
   no path in the WAL is under the daemon's `/proc/<pid>/`. The scenario prints that count:
-  `resolver: N path(s) under the daemon's own /proc` from `grep -c "path=/proc/$D/"` on `wal.txt`,
+  `resolver: N path(s) under the daemon's own /proc` from `grep -c "path=\"/proc/$D/"` on `wal.txt`,
   and N must be 0.
 
 **5. Documentation.** The resolve module comment, as in step 5. Plan F2 scope table, Hot loop row:
@@ -1295,7 +1295,7 @@ after the kernel has faulted the page in for the syscall itself.
 - **Harm today:** yes, small. An open is recorded without its path, and its `args_hash` in a trace
   is the hash of an empty string.
 - **Bias:** conservative (less is known, and the flag says so).
-- **Falsified by:** a guest run with no `path=` empty open.
+- **Falsified by:** a guest run with no `path=""` open.
 - **Direction:** read the path at exit for every session open, not only for denials.
 
 **1. Challenge.** Verified in `crates/aisme-ebpf/src/main.rs`:
@@ -1351,7 +1351,7 @@ arm64 never sets it.
 mark set. **Acceptance:**
 - `cargo test -p aisme-ebpf-common stash` reports 1 passed.
 - `cargo xtask build-ebpf` reports PASS.
-- Point 4's guest scenario prints `paths: 0 empty`. A new line counts `path=` with nothing after it
+- Point 4's guest scenario prints `paths: 0 empty`. A new line counts `path=""`
   in `wal.txt`. *Predicted:* 0. A non-zero count means the page was not resident at exit either.
   The claim then falls, and the empty-path event stands as the honest record.
 - `tests/scenarios/f2_ws11_inferred_denial.sh` still prints `ws11: PASS`, so denials are unchanged.

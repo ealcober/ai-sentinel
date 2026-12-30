@@ -141,8 +141,8 @@ stop)
   rm -rf "$REC/wal.peek"
   echo "WAL: $(wc -l < "$REC/wal.txt") lines (the daemon's 'drained' above must match); by kind:"
   grep -oE 'kind=[A-Za-z:0-9x]+' "$REC/wal.txt" | sort | uniq -c
-  echo "inferred denials: $(grep -c 'outcome=Denied inferred' "$REC/wal.txt")"
-  grep 'outcome=Denied inferred' "$REC/wal.txt" | sed -E 's/.*path=(.*) errno=.*/\1/' | sort | uniq -c | sort -rn | head -15
+  echo "inferred denials: $(grep -cE 'outcome=Denied inferred( truncated)?$' "$REC/wal.txt")"
+  grep -E 'outcome=Denied inferred( truncated)?$' "$REC/wal.txt" | sed -E 's/.* path=(".*") errno=.*/\1/' | sort | uniq -c | sort -rn | head -15
   echo "session: $(( $(cat "$REC/stopped" 2>/dev/null || echo 0) - $(cat "$REC/started" 2>/dev/null || echo 0) ))s"
   echo "left running: $(pgrep -af aisme-agentd || echo nothing)"
   ;;

@@ -122,11 +122,11 @@ kill -TERM $D; wait $D
 grep -E '^sensor: .* dropped' "$W/agentd.log" | sed 's/^/  /'
 
 "$B/aisme-forensicd" --tail "$W/wal" --once > "$W/wal.txt" 2>&1
-CONTROL=$(grep -c 'path=/tmp/m1-control' "$W/wal.txt")
-URING=$(grep -c 'path=/tmp/m1-uring' "$W/wal.txt")
+CONTROL=$(grep -c 'path="/tmp/m1-control' "$W/wal.txt")
+URING=$(grep -c 'path="/tmp/m1-uring' "$W/wal.txt")
 RES=$(sed -n 's/^m1: uring res=\(-\{0,1\}[0-9]*\).*/\1/p' "$W/run.log")
 echo "  WAL: $CONTROL event(s) for /tmp/m1-control (openat) · $URING for /tmp/m1-uring (io_uring)"
-grep -E 'path=/tmp/m1-' "$W/wal.txt" | sed 's/^/    /'
+grep -E 'path="/tmp/m1-' "$W/wal.txt" | sed 's/^/    /'
 if grep -q '^m1: io_uring unavailable' "$W/run.log"; then
   echo "  M1: SKIP - io_uring is not available to the session; the reason is above"
 elif [ "$CONTROL" -lt 1 ]; then

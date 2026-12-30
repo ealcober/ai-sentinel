@@ -218,9 +218,8 @@ impl Method {
             self,
             // Two identical declarations are two tool calls, not one
             // retried: replaying them would invent work that never happened.
-            // Registering the same session twice is two sessions, not one
-            // retried: each has its own listener, and replaying one would
-            // orphan a filter with nobody answering it.
+            // An id registers once and the second is refused, so a retry does
+            // not get the answer the first one got (`docs/27` point 1).
             Method::SetPolicy
                 | Method::PairDevice
                 | Method::Subscribe

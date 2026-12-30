@@ -135,10 +135,10 @@ head -150 "$W/wal.txt" | sed 's/^/    /'
 # docs/22 point 19: no path may be resolved through the daemon's own /proc.
 # The daemon's pid is $D; a resolution there names the daemon's files, not the
 # opener's. Must print 0.
-echo "  resolver: $(grep -c "path=/proc/$D/" "$W/wal.txt") path(s) under the daemon's own /proc"
+echo "  resolver: $(grep -c "path=\"/proc/$D/" "$W/wal.txt") path(s) under the daemon's own /proc"
 # docs/22 point 21: an open whose path the enter program could not read is
 # emitted by the exit program with its path, so none is recorded empty.
-echo "  paths: $(grep -cE 'kind=FileOpen path=( |$)' "$W/wal.txt") empty"
+echo "  paths: $(grep -cE 'kind=FileOpen path=""( |$)' "$W/wal.txt") empty"
 # **What the tool did**, from the WAL rather than from the recorder: every open
 # between the start declaration and the end one, less the end hook's own. On
 # 2026-12-22 the guest printed PASS with `attributed: 1` while these were 34 and

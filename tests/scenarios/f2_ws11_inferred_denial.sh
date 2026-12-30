@@ -58,9 +58,9 @@ sleep 1
 kill -TERM $D; wait $D
 "$B/aisme-forensicd" --tail "$W/wal" --once > "$W/wal.txt" 2>&1
 
-SEEN=$(grep -c 'path=/tmp/ws11-outside' "$W/wal.txt")
-OUT=$(grep -c 'path=/tmp/ws11-outside errno=13 outcome=Denied inferred' "$W/wal.txt")
-IN=$(grep "path=$W/ws/inside" "$W/wal.txt" | grep -c inferred)
+SEEN=$(grep -c 'path="/tmp/ws11-outside"' "$W/wal.txt")
+OUT=$(grep -c 'path="/tmp/ws11-outside" errno=13 outcome=Denied inferred' "$W/wal.txt")
+IN=$(grep "path=\"$W/ws/inside\"" "$W/wal.txt" | grep -c inferred)
 MISSING=$(grep 'nonexistent-ws11' "$W/wal.txt" | grep -c inferred)
 SESSION=$(grep -c 'kind=FileOpen' "$W/wal.txt")
 echo "  session FileOpen records: $SESSION"

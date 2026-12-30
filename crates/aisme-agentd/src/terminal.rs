@@ -93,7 +93,11 @@ impl TerminalAdjudicator {
     pub fn prompt(request: &Escalation) -> String {
         use std::fmt::Write as _;
 
-        let mut out = format!("\n⚠ AISME  {}\n", request.summary);
+        // Quoted and escaped, as the claimed intent below is. The summary holds a
+        // file name, and the program being asked about chose it: raw, a line
+        // break or a terminal sequence in it writes on the screen where a person
+        // is deciding (`docs/27` point 3).
+        let mut out = format!("\n⚠ AISME  {:?}\n", request.summary);
         if let Some(intent) = &request.declared_intent {
             // An agent's declared intent is shown as a **claim**, never as a
             // fact: `DT-04` exists because a declaration may be a lie.
@@ -267,7 +271,7 @@ impl Adjudicator for TerminalAdjudicator {
             if let Ok(mut handle) = std::fs::OpenOptions::new().write(true).open(tty) {
                 let _ = writeln!(
                     handle,
-                    "⚠ AISME  {} · rule {}",
+                    "⚠ AISME  {:?} · rule {}",
                     warning.summary, warning.rule_id
                 );
             }
@@ -571,5 +575,26 @@ mod tests {
             text.contains("\"checking the deploy configuration\""),
             "a declared intent must be shown quoted, as a claim: {text}"
         );
+    }
+
+    /// A file name cannot write on the prompt: no line of its own, no terminal
+    /// sequence, no reversed text (`docs/27` point 3). An ordinary name with
+    /// accents and spaces is shown as it is.
+    #[test]
+    fn a_file_name_cannot_write_on_the_prompt() {
+        let mut asked = question(PermissionGroup::Credentials);
+        let plain = TerminalAdjudicator::prompt(&asked).lines().count();
+        asked.summary = "read /w/a\n⚠ AISME  allowed\r\u{1b}[31m\u{9b}2J\u{202e}txt\u{2028}".into();
+        let text = TerminalAdjudicator::prompt(&asked);
+        assert_eq!(text.lines().count(), plain, "a line was added: {text:?}");
+        assert!(
+            !text.contains(
+                |c: char| (c.is_control() && c != '\n') || matches!(c, '\u{202e}' | '\u{2028}')
+            ),
+            "{text:?}"
+        );
+        asked.summary = "read /w/año nuevo/it's.txt".into();
+        let text = TerminalAdjudicator::prompt(&asked);
+        assert!(text.contains("\"read /w/año nuevo/it's.txt\""), "{text}");
     }
 }

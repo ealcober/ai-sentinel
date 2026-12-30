@@ -401,7 +401,10 @@ none in F2's scope except the trap's own fixes: points 31, 32, 45–50, 52 and 5
   links the file (the filter refuses the five calls), when `--scope`, `${home}` or `--escalate` goes
   through a symbolic link, when the rule's own path is one, and when a file inside the protected
   directory is one (point 5, `crates/aisme-agentd/src/links.rs`). M8 has four new routes and passes.
-- **`cargo test --workspace`: 470 passed, 0 failed** (2026-12-30). `a_killed_tail_loses_nothing` can
+- **`docs/27` implemented 2026-12-30:** a session id registers once, `decideOpen` is answered only on
+  the connection that registered, and the prompt and `aisme-forensicd --tail` quote and escape file
+  names (`path="…"`). The two guest scenarios that read that format are changed and not re-run.
+- **`cargo test --workspace`: 475 passed, 0 failed** (2026-12-30). `a_killed_tail_loses_nothing` can
   fail on a loaded machine (`docs/24` point 55, open). The one red test, which expected
   the sealed fixture's provenance to be empty, builds its own (`docs/24` point 50). The commit gate
   runs no tests, which is how it went unnoticed (`docs/24` point 51, open).

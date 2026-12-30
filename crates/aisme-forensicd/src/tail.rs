@@ -150,7 +150,14 @@ pub fn render(event: &RawEvent) -> String {
         let len = usize::from(file.path_len).min(file.path.len());
         // `write!` into the buffer rather than `push_str(&format!(…))`: one
         // allocation instead of two on a line printed once per record.
-        let _ = write!(line, " path={}", String::from_utf8_lossy(&file.path[..len]));
+        // Quoted and escaped: the observed program chose the name, and a line
+        // break in it would otherwise print a record nobody wrote (`docs/27`
+        // point 4).
+        let _ = write!(
+            line,
+            " path={:?}",
+            String::from_utf8_lossy(&file.path[..len])
+        );
         if file.errno != 0 {
             let _ = write!(line, " errno={}", file.errno);
         }
@@ -386,7 +393,25 @@ mod tests {
         // A write into a union member is safe; only reading one is not.
         event.payload.file.errno = 13;
         let line = render(&event);
-        assert!(line.contains("path=/tmp/outside errno=13"), "{line}");
+        assert!(line.contains(r#"path="/tmp/outside" errno=13"#), "{line}");
         assert!(line.contains("outcome=Denied inferred"), "{line}");
+    }
+
+    /// One record is one line, whatever the file is called, and a name cannot
+    /// carry a field of its own (`docs/27` point 4).
+    #[test]
+    fn a_file_name_cannot_print_a_record_or_a_field() {
+        let mut event = RawEvent::ZERO;
+        event.kind = EventKind::FileOpen.code();
+        let name = b"/w/a\" outcome=Denied\nseq=9 \x1b[31m";
+        let (path, len) = event.file_path_mut().expect("File range");
+        path[..name.len()].copy_from_slice(name);
+        *len = u16::try_from(name.len()).expect("a short name");
+        let line = render(&event);
+        assert!(!line.contains(char::is_control), "{line:?}");
+        assert!(
+            line.ends_with(r#"path="/w/a\" outcome=Denied\nseq=9 \u{1b}[31m""#),
+            "{line}"
+        );
     }
 }

@@ -204,6 +204,11 @@ const BPF_JEQ_K: u16 = 0x15;
 const BPF_RET_K_OP: u16 = 0x06;
 /// `offsetof(struct seccomp_data, nr)`.
 const SECCOMP_DATA_NR: u32 = 0;
+/// The low half of `args[1]`, on the little-endian targets this builds for. An
+/// `ioctl` request is 32 bits to the kernel, which ignores the high half: a
+/// filter that compared all 64 would let the same request through with a bit set
+/// above it.
+const SECCOMP_DATA_ARG1_LOW: u32 = 24;
 /// `offsetof(struct seccomp_data, arch)`.
 const SECCOMP_DATA_ARCH: u32 = 4;
 
@@ -284,6 +289,16 @@ const REFUSED_EPERM: [i64; 6] = [
     libc::SYS_renameat2,
 ];
 
+/// The `ioctl` requests refused with `EPERM`: the two that put text in a
+/// terminal's input, as if it had been typed (`docs/28` point 2).
+///
+/// The permission prompt reads its answer from the session's own terminal, which
+/// the supervised program holds too. `TIOCSTI` types one character;
+/// `TIOCLINUX` pastes a selection on a virtual console. A kernel can be built or
+/// set to refuse the first (`dev.tty.legacy_tiocsti`, since Linux 6.2), and that
+/// is the host's choice; here it is the filter's.
+const REFUSED_IOCTLS: [libc::c_ulong; 2] = [libc::TIOCSTI, libc::TIOCLINUX];
+
 /// One classic-BPF instruction.
 const fn bpf(code: u16, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
     libc::sock_filter { code, jt, jf, k }
@@ -293,7 +308,8 @@ const fn bpf(code: u16, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
 ///
 /// In order: load the arch, and refuse a foreign one with `ENOSYS`; load the
 /// syscall number, and on x86-64 refuse the x32 bit with `ENOSYS`; trap each of
-/// [`TRAPPED`]; refuse each of [`REFUSED_EPERM`] with `EPERM`; allow the rest.
+/// [`TRAPPED`]; refuse each of [`REFUSED_EPERM`] with `EPERM`; for `ioctl`, load
+/// the request and refuse each of [`REFUSED_IOCTLS`] with `EPERM`; allow the rest.
 ///
 /// **A foreign ABI is refused, never allowed** (`docs/24` point 32). An x86-64
 /// process can still issue i386 syscalls with `int 0x80` wherever the kernel
@@ -305,7 +321,7 @@ const fn bpf(code: u16, jt: u8, jf: u8, k: u32) -> libc::sock_filter {
 /// gets `ENOSYS` from its first syscall, as on a kernel without the ABI.
 fn filter_program() -> Vec<libc::sock_filter> {
     let x32_check = usize::from(cfg!(target_arch = "x86_64"));
-    let returns_at = 3 + x32_check + TRAPPED.len() + REFUSED_EPERM.len();
+    let returns_at = 3 + x32_check + TRAPPED.len() + REFUSED_EPERM.len() + 2 + REFUSED_IOCTLS.len();
     let (ret_notif, ret_eperm, ret_enosys) = (returns_at + 1, returns_at + 2, returns_at + 3);
     // A jump's offset counts from the instruction after it.
     let to = |from: usize, target: usize| u8::try_from(target - from - 1).unwrap_or(u8::MAX);
@@ -331,6 +347,16 @@ fn filter_program() -> Vec<libc::sock_filter> {
         let at = program.len();
         program.push(bpf(BPF_JEQ_K, to(at, ret_eperm), 0, number(nr)));
     }
+    // Last, because the load replaces the syscall number.
+    let at = program.len();
+    let ioctl = number(libc::SYS_ioctl);
+    program.push(bpf(BPF_JEQ_K, 0, to(at, returns_at), ioctl));
+    program.push(bpf(BPF_LD_W_ABS, 0, 0, SECCOMP_DATA_ARG1_LOW));
+    for request in REFUSED_IOCTLS {
+        let at = program.len();
+        let request = u32::try_from(request).unwrap_or(u32::MAX);
+        program.push(bpf(BPF_JEQ_K, to(at, ret_eperm), 0, request));
+    }
     program.push(bpf(BPF_RET_K_OP, 0, 0, SECCOMP_RET_ALLOW));
     program.push(bpf(BPF_RET_K_OP, 0, 0, SECCOMP_RET_USER_NOTIF));
     program.push(bpf(BPF_RET_K_OP, 0, 0, errno(libc::EPERM)));
@@ -342,8 +368,8 @@ fn filter_program() -> Vec<libc::sock_filter> {
 /// listener.
 ///
 /// Every syscall that opens a path is trapped; `io_uring`, every call that
-/// renames or links a file, and any syscall of a foreign ABI are refused in the
-/// kernel; and everything else is allowed
+/// renames or links a file, the requests that type into a terminal, and any
+/// syscall of a foreign ABI are refused in the kernel; and everything else is allowed
 /// ([`filter_program`]). The filter is irreversible and inherited across
 /// `exec`, which is why it is installed in `aisme run`'s pre-exec hook: after
 /// `exec` there is a window, and a window is what this design has none of.
@@ -2553,9 +2579,14 @@ mod tests {
         );
     }
 
-    /// Run a classic-BPF seccomp program over one `(arch, nr)` and return its
-    /// action: the four opcodes `filter_program` emits, and nothing else.
+    /// [`run_filter_on`] a call whose arguments the filter does not read.
     fn run_filter(program: &[libc::sock_filter], arch: u32, nr: u32) -> u32 {
+        run_filter_on(program, arch, nr, 0)
+    }
+
+    /// Run a classic-BPF seccomp program over one `(arch, nr, args[1])` and return
+    /// its action: the four opcodes `filter_program` emits, and nothing else.
+    fn run_filter_on(program: &[libc::sock_filter], arch: u32, nr: u32, arg1: u32) -> u32 {
         let (mut a, mut pc) = (0_u32, 0_usize);
         loop {
             let i = program[pc];
@@ -2564,6 +2595,7 @@ mod tests {
                     a = match i.k {
                         0 => nr,
                         4 => arch,
+                        super::SECCOMP_DATA_ARG1_LOW => arg1,
                         k => panic!("load of seccomp_data offset {k}"),
                     };
                     pc += 1;
@@ -2578,8 +2610,9 @@ mod tests {
 
     /// The filter's decisions, read off the program itself (`docs/24` points
     /// 31, 32, 47; `docs/26` point 1): every path-opening syscall trapped,
-    /// `io_uring` and every rename and link refused with `EPERM`, a foreign arch
-    /// and the x32 bit refused with `ENOSYS`, the rest allowed.
+    /// `io_uring`, every rename and link, and the two requests that type into a
+    /// terminal refused with `EPERM` (`docs/28` point 2), a foreign arch and the
+    /// x32 bit refused with `ENOSYS`, the rest allowed.
     #[test]
     #[cfg(target_arch = "x86_64")]
     fn the_filter_program_decides_by_arch_and_number() {
@@ -2622,6 +2655,24 @@ mod tests {
             run_filter(&program, native, nr(libc::SYS_read)),
             super::SECCOMP_RET_ALLOW
         );
+        for (request, expected) in [
+            (libc::TIOCSTI, eperm),
+            (libc::TIOCLINUX, eperm),
+            (libc::TCGETS, super::SECCOMP_RET_ALLOW),
+            (libc::TIOCGWINSZ, super::SECCOMP_RET_ALLOW),
+        ] {
+            let request = u32::try_from(request).unwrap();
+            assert_eq!(
+                run_filter_on(&program, native, nr(libc::SYS_ioctl), request),
+                expected,
+                "ioctl {request:#x}"
+            );
+            // The same value in another call's second argument means nothing.
+            assert_eq!(
+                run_filter_on(&program, native, nr(libc::SYS_read), request),
+                super::SECCOMP_RET_ALLOW
+            );
+        }
         // i386: `open` is 5 and `openat` 295 there; any number is refused.
         for n in [5, 295, 3, 252] {
             assert_eq!(run_filter(&program, I386, n), enosys, "i386 syscall {n}");
@@ -2687,6 +2738,34 @@ mod tests {
         assert_eq!(code, 0b1_1111, "a call was not refused with EPERM");
         assert_eq!(names, (true, false), "the file's names changed");
         assert_eq!(seen, 0, "a refused call woke the supervisor {seen} time(s)");
+    }
+
+    /// The kernel refuses to type into a terminal for a supervised program, also
+    /// with a bit set above the 32 it reads (`docs/28` point 2). The control is a
+    /// request the filter allows, which fails for its own reason.
+    #[test]
+    fn a_supervised_program_cannot_type_into_its_terminal() {
+        use std::os::fd::AsFd as _;
+
+        let (pid, parent, child_end) = supervised(|_| {
+            let errno_of = |request: libc::c_ulong| {
+                let typed = b"a";
+                // SAFETY: an `ioctl` on a descriptor that is no terminal, with a
+                // pointer to one readable byte; -1 is never a valid descriptor.
+                let rc = unsafe { libc::syscall(libc::SYS_ioctl, -1, request, typed.as_ptr()) };
+                // SAFETY: errno immediately after the call it describes.
+                (rc == -1).then(|| unsafe { *libc::__errno_location() })
+            };
+            i32::from(errno_of(libc::TIOCSTI) == Some(libc::EPERM))
+                | i32::from(errno_of(libc::TIOCSTI | 1 << 32) == Some(libc::EPERM)) << 1
+                | i32::from(errno_of(libc::TIOCLINUX) == Some(libc::EPERM)) << 2
+                | i32::from(errno_of(libc::TCGETS) == Some(libc::EBADF)) << 3
+        });
+        drop(child_end);
+        let listener = recv_fd(parent.as_fd()).expect("the listener");
+        super::serve_notifications_with(listener.as_fd(), |_, _| true, |_, _, _| ())
+            .expect("the supervisor");
+        assert_eq!(reap(pid), 0b1111, "bit 0-2: refused; bit 3: the control");
     }
 
     /// `io_uring` is refused in the kernel and nobody is woken (`docs/24`

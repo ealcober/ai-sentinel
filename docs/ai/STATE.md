@@ -405,7 +405,10 @@ none in F2's scope except the trap's own fixes: points 31, 32, 45–50, 52 and 5
   registers that one only, `decideOpen` is answered only on the connection that registered, the policy
   generation comes from outside every session, a request line has a maximum length, and the prompt and `aisme-forensicd --tail` quote and escape file
   names (`path="…"`). The two guest scenarios that read that format are changed and not re-run.
-- **`cargo test --workspace`: 477 passed, 0 failed** (2026-12-30). `a_killed_tail_loses_nothing` can
+- **`docs/28` implemented 2026-12-30:** the permission prompt takes a key only after 700 ms of silence
+  with the question on the screen, and the trap filter refuses `TIOCSTI` and `TIOCLINUX`. M8 has the two
+  routes and passes.
+- **`cargo test --workspace`: 479 passed, 0 failed** (2026-12-30). `a_killed_tail_loses_nothing` can
   fail on a loaded machine (`docs/24` point 55, open). The one red test, which expected
   the sealed fixture's provenance to be empty, builds its own (`docs/24` point 50). The commit gate
   runs no tests, which is how it went unnoticed (`docs/24` point 51, open).

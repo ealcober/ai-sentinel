@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// docs/24 measurement M8's probe: one open or rename of argv[2] by one route,
+// docs/24 measurement M8's probe: one open, rename or ioctl by one route,
 // named by argv[1], then one line on stdout:
 //
 //   probe: <mode> res=<descriptor, or -errno>
@@ -17,6 +17,8 @@
 //             directory
 //   exchange  renameat2(path, path + ".n",               docs/26 point 1
 //             RENAME_EXCHANGE); both must exist
+//   type      ioctl(0, TIOCSTI, "a"); path is unused     docs/28 point 2
+//   paste     ioctl(0, TIOCLINUX, "\3"); path is unused  docs/28 point 2
 //
 // It runs under `aisme run --trap-openat` on the host: that mode is Landlock
 // and seccomp in user space, with no BPF, as GATE F2's enforcement lines are.
@@ -30,6 +32,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -78,7 +81,7 @@ static long pid_is_mine(const char *path) {
 
 int main(int argc, char **argv) {
     if (argc < 3) {
-        fprintf(stderr, "usage: trap-probe creat|fifo|nofollow|uring|dir|self|link|rename|exchange <path>\n");
+        fprintf(stderr, "usage: trap-probe creat|fifo|nofollow|uring|dir|self|link|rename|exchange|type|paste <path>\n");
         return 2;
     }
     const char *mode = argv[1], *path = argv[2];
@@ -94,6 +97,8 @@ int main(int argc, char **argv) {
     else if (!strcmp(mode, "link")) r = link(path, other);
     else if (!strcmp(mode, "rename")) r = rename(path, other);
     else if (!strcmp(mode, "exchange")) r = syscall(SYS_renameat2, AT_FDCWD, path, AT_FDCWD, other, 2);
+    else if (!strcmp(mode, "type")) r = ioctl(0, TIOCSTI, "a");
+    else if (!strcmp(mode, "paste")) r = ioctl(0, TIOCLINUX, "\3");
     else {
         fprintf(stderr, "trap-probe: unknown mode %s\n", mode);
         return 2;

@@ -3253,8 +3253,12 @@ mod tests {
         );
 
         // Now answer the prompt, so the test does not spend the budget.
-        master.write_all(b"d").unwrap();
-        master.flush().unwrap();
+        // Pressed until it is taken: a key counts only after a silence with the
+        // prompt on the screen (`docs/28` point 1).
+        while !waiting.is_finished() {
+            master.write_all(b"d").unwrap();
+            std::thread::sleep(crate::terminal::SETTLE * 2);
+        }
         let verdict = waiting.join().unwrap();
         assert_eq!(
             verdict

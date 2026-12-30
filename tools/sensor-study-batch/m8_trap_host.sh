@@ -53,6 +53,8 @@ route link     "$S/esc-link"      -1  0   # docs/26 point 1: EPERM in the filter
 route rename   "$S/esc-rename"    -1  0   # docs/26 point 1
 route rename   "$S/named-dir"     -1  0   # docs/26 point 1: a directory too
 route exchange "$S/esc-exchange"  -1  0   # docs/26 point 1
+route type     unused             -1  0   # docs/28 point 2: EPERM in the filter
+route paste    unused             -1  0   # docs/28 point 2
 if [ -e "$S/esc-creat" ]; then echo "  creat made its file"; BAD=1; fi
 [ $BAD -eq 0 ] && echo "  M8: PASS" || echo "  M8: FAIL"
 exit $BAD

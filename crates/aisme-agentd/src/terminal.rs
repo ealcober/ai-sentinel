@@ -60,6 +60,16 @@ pub struct TerminalAdjudicator {
     budget: Duration,
 }
 
+/// How long the keyboard must be silent, with the prompt on the screen, before a
+/// key counts as its answer (`docs/28` point 1).
+///
+/// A key typed before the prompt answers something else, and so does the next
+/// letter of a word or the repeat of a key held down. Every key inside the
+/// silence starts it again. It is longer than the wait before a held key first
+/// repeats (660 ms is X.Org's default), or that repeat would arrive as an
+/// answer, and shorter than reading the question takes.
+pub const SETTLE: Duration = Duration::from_millis(700);
+
 impl TerminalAdjudicator {
     /// One for a session.
     #[must_use]
@@ -142,6 +152,10 @@ impl TerminalAdjudicator {
         let _raw = RawMode::enter(&handle);
 
         let deadline = std::time::Instant::now() + budget;
+        if !settled(&mut handle, deadline) {
+            let _ = handle.write_all(b"\n(no answer within the budget)\n");
+            return None;
+        }
         let mut key = [0u8; 1];
         loop {
             let left = deadline.checked_duration_since(std::time::Instant::now())?;
@@ -166,6 +180,27 @@ impl TerminalAdjudicator {
             }
         }
     }
+}
+
+/// Discard what is typed until the keyboard has been silent for [`SETTLE`].
+///
+/// `false` when that never happens before `deadline`, or the terminal is gone:
+/// the caller then denies.
+fn settled(handle: &mut std::fs::File, deadline: std::time::Instant) -> bool {
+    use std::io::Read as _;
+
+    let mut typed = [0u8; 256];
+    while std::time::Instant::now() < deadline {
+        if !wait_readable(handle, SETTLE) {
+            return true;
+        }
+        match handle.read(&mut typed) {
+            Ok(n) if n > 0 => {}
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// A terminal put into raw mode for the life of the value, and restored when
@@ -307,7 +342,7 @@ impl Adjudicator for TerminalAdjudicator {
 // A panic is the failure report in a test; the daemon's code stays denied.
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::{TerminalAdjudicator, Unattended};
+    use super::{TerminalAdjudicator, Unattended, SETTLE};
     use aisme_core::adjudicate::{Adjudicator as _, Escalation};
     use aisme_core::enforce::EscalationId;
     use aisme_core::ontology::{PermissionGroup, SessionId, Severity};
@@ -391,6 +426,57 @@ mod tests {
         }
     }
 
+    /// Ask on `slave` while `keys` are typed into `master` every `every`, the
+    /// first time at once.
+    fn ask_while_typing(
+        keys: &[u8],
+        every: std::time::Duration,
+        budget: std::time::Duration,
+    ) -> Verdict {
+        let (mut master, slave) = pty();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    master.write_all(keys).unwrap();
+                    std::thread::sleep(every);
+                }
+            });
+            let mut adjudicator = TerminalAdjudicator::new(Some(slave), None).with_budget(budget);
+            let verdict = block_on(adjudicator.ask(&question(PermissionGroup::Credentials)));
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            verdict
+        })
+    }
+
+    /// A person who reads the prompt and then types: each press comes after a
+    /// silence longer than [`SETTLE`].
+    fn ask_a_person_who_types(keys: &[u8]) -> Verdict {
+        ask_while_typing(
+            keys,
+            SETTLE + std::time::Duration::from_millis(200),
+            std::time::Duration::from_secs(10),
+        )
+    }
+
+    /// What is typed before the prompt, or without a pause across it, is not its
+    /// answer (`docs/28` point 1). The control is the test below, where the same
+    /// key after a silence is.
+    #[test]
+    fn a_key_typed_before_the_prompt_does_not_answer_it() {
+        for early in [&b"a"[..], b"a\n", b"1sa\n1"] {
+            let (mut master, slave) = pty();
+            master.write_all(early).unwrap();
+            master.flush().unwrap();
+            let mut adjudicator =
+                TerminalAdjudicator::new(Some(slave), None).with_budget(SETTLE * 3);
+            let verdict = block_on(adjudicator.ask(&question(PermissionGroup::Credentials)));
+            assert_eq!(verdict, Verdict::Deny, "{early:?} answered the prompt");
+        }
+        let held = ask_while_typing(b"a", SETTLE / 10, SETTLE * 4);
+        assert_eq!(held, Verdict::Deny, "a key held down answered the prompt");
+    }
+
     /// Each of §7.3's four answers, typed into a real terminal.
     #[test]
     fn a_human_answers_in_the_terminal_and_the_verdict_follows() {
@@ -400,11 +486,7 @@ mod tests {
             (b's', Verdict::Allow),
             (b'a', Verdict::Allow),
         ] {
-            let (mut master, slave) = pty();
-            master.write_all(&[key]).unwrap();
-            master.flush().unwrap();
-            let mut adjudicator = TerminalAdjudicator::new(Some(slave), None);
-            let verdict = block_on(adjudicator.ask(&question(PermissionGroup::Credentials)));
+            let verdict = ask_a_person_who_types(&[key]);
             assert_eq!(verdict, expected, "key {}", key as char);
         }
     }
@@ -412,17 +494,9 @@ mod tests {
     /// A key that is not one of the four is re-read, not taken as a default.
     #[test]
     fn a_key_that_is_not_an_answer_is_not_one() {
-        let (mut master, slave) = pty();
-        // Noise, then the real answer — and deliberately **no newline**. These
-        // bytes are written before the adjudicator opens the slave, so the line
-        // discipline is still canonical when they arrive; a newline here would
-        // be processed as a line terminator and the rest would not be
-        // delivered. In production the developer types after the prompt, with
-        // raw mode already on.
-        master.write_all(b"xq1").unwrap();
-        master.flush().unwrap();
-        let mut adjudicator = TerminalAdjudicator::new(Some(slave), None);
-        let verdict = block_on(adjudicator.ask(&question(PermissionGroup::Credentials)));
+        // Noise, then the real answer, typed after the prompt with raw mode
+        // already on.
+        let verdict = ask_a_person_who_types(b"xq1");
         assert_eq!(
             verdict,
             Verdict::Allow,

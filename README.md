@@ -58,7 +58,7 @@ syscall answered by the supervisor with a validated descriptor at **46.6 µs** p
 in-kernel deny costs **19× less** than the supervised round trip — which is the whole architectural
 argument, in figures. Reproduce with `cargo xtask bench-t0 --syscalls 100000`.
 
-**477 tests pass and the local gate is green** at the time of writing — `cargo test --workspace` and
+**479 tests pass and the local gate is green** at the time of writing — `cargo test --workspace` and
 `cargo xtask gate --level commit`. There is **no hosted CI**: every gate runs on your machine
 (`I-27`), which is a deliberate constraint and not an omission.
 
@@ -176,9 +176,9 @@ that write (`docs/22` point 34; the fix is `F3.OB.11`).
 policy, which is what makes the deny and escalate rules work — and today it refuses **every open for
 writing, even inside the scope**, because the supervisor only reproduces read-mode opens faithfully.
 It reproduces read-only opens of files and directories as the caller asked for them, refuses writes,
-`io_uring`, any FIFO opened without `O_NONBLOCK`, and every rename and hard link, so that a file keeps the
-name a rule knows it by, and runs native 64-bit programs only: a 32-bit program gets `ENOSYS` from its
-first syscall. A rule names paths: a file that already had another name when the session started is
+`io_uring`, any FIFO opened without `O_NONBLOCK`, every rename and hard link, so that a file keeps the
+name a rule knows it by, and the two calls that type into a terminal. It runs native 64-bit programs
+only: a 32-bit program gets `ENOSYS` from its first syscall. A rule names paths: a file that already had another name when the session started is
 judged by the name it is opened with. A `deny` or `escalate` rule on a directory also covers what the
 symbolic links inside it lead to when the session starts, within the limits the daemon reports on
 stderr ([docs/26](docs/26_plan_nombres_de_un_fichero.md) point 5). Use it for scripted runs and testing. Widening the supervisor to the write class is one of the
@@ -201,6 +201,8 @@ aisme-forensicd --tail ~/.local/state/aisme/wal         # follows the log; resum
 
 When a rule escalates, the question appears **in the agent's own terminal** with four answers —
 deny, allow once, allow for this session, always — and the held system call waits for it.
+A key counts once the terminal has been silent for 0.7 s with the question on the screen, so what was
+typed before it answers nothing; ten seconds without an answer is a denial.
 
 ## The problem
 

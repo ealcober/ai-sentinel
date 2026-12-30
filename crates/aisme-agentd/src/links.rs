@@ -11,7 +11,7 @@
 
 use std::collections::VecDeque;
 use std::os::unix::fs::MetadataExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use aisme_core::policy::glob_match;
 
@@ -23,6 +23,16 @@ use crate::ipc::{literal_in_a_glob, GLOB_CHARS};
 /// ponytail: a fixed bound, so a rule on a whole home cannot hold up the
 /// session. The search is breadth first: what is left out is the deepest.
 const MAX_ENTRIES: usize = 10_000;
+
+/// How many values the links behind one value of a rule may add. Every open is
+/// compared with each of them, and a session can leave links in its workspace
+/// for the next one: measured 2026-12-30, 9 000 of them held a registration for
+/// 8 to 77 s in a debug build.
+const MAX_FOLLOWED: usize = 256;
+
+/// What the system installs. A rule on `~/.local` with a link into `/usr/lib`
+/// would otherwise refuse it to every program, and nothing here is a secret.
+const INSTALLED: [&str; 6] = ["/usr", "/bin", "/sbin", "/lib", "/lib64", "/nix/store"];
 
 /// How a value of a rule names files.
 #[derive(Clone, Copy)]
@@ -126,23 +136,28 @@ fn rests(glob: &str, path: &str) -> Vec<String> {
 /// its directory lead to, and the links inside that.
 ///
 /// `first` is in canonical form. A link the rule's `except` names is left
-/// alone. Three kinds of target are not followed: one that does not exist, one
+/// alone. Four kinds of target are not followed: one that does not exist, one
 /// that is neither a file nor a directory (`/dev/null` masks a unit, and
-/// refusing it would break every program), and a directory that contains the
-/// one searched, which would turn a rule on one directory into a rule on
+/// refusing it would break every program), one the system installs
+/// ([`INSTALLED`]), and a directory that contains the one the link is in or the
+/// one the rule names, which would turn a rule on one directory into a rule on
 /// everything around it.
+///
+/// Names are printed quoted: whoever made the link chose them, and a line break
+/// or an escape sequence in one would write the operator's log.
 pub fn values_behind(names: Names, first: &str, excepted: &dyn Fn(&str) -> bool) -> Vec<String> {
     let mut values = vec![first.to_owned()];
-    let mut searched: Vec<PathBuf> = Vec::new();
+    // The values whose directory is still to be searched: `first`, and each one
+    // a linked directory adds. A linked file has nothing inside it.
+    let mut pending = VecDeque::from([first.to_owned()]);
     let mut left = MAX_ENTRIES;
-    let mut at = 0;
-    while let Some(value) = values.get(at).cloned() {
-        at += 1;
-        let Some(base) = names.base(&value) else {
-            eprintln!("policy: {value} names no directory, so links to its files are not followed");
+    while let Some(value) = pending.pop_front() {
+        let (Some(base), Some(outer)) = (names.base(&value), names.base(first)) else {
+            eprintln!(
+                "policy: {value:?} names no directory, so links to its files are not followed"
+            );
             continue;
         };
-        searched.push(PathBuf::from(base));
         for link in links_in(Path::new(base), &|p| names.reaches(&value, p), &mut left) {
             if excepted(&link) {
                 continue;
@@ -151,7 +166,7 @@ pub fn values_behind(names: Names, first: &str, excepted: &dyn Fn(&str) -> bool)
             let (meta, target) = match found {
                 Ok(found) => found,
                 Err(e) => {
-                    eprintln!("policy: {link}: {e}; what it points to is not covered");
+                    eprintln!("policy: {link:?}: {e}; what it points to is not covered");
                     continue;
                 }
             };
@@ -159,21 +174,35 @@ pub fn values_behind(names: Names, first: &str, excepted: &dyn Fn(&str) -> bool)
                 continue;
             }
             let Some(text) = target.to_str() else {
-                eprintln!("policy: {link} leads to a name that is not UTF-8; not followed");
+                eprintln!("policy: {link:?} leads to a name that is not UTF-8; not followed");
                 continue;
             };
             if values.iter().any(|v| names.covers(v, text, meta.is_dir())) {
                 continue;
             }
-            if searched.iter().any(|dir| dir.starts_with(&target)) {
-                eprintln!("policy: {link} leads to {text}, which contains it; not followed");
+            if [base, outer].iter().any(|d| Path::new(d).starts_with(text)) {
+                eprintln!("policy: {link:?} leads to {text:?}, which contains it; not followed");
+                continue;
+            }
+            if INSTALLED.iter().any(|d| target.starts_with(d)) {
+                eprintln!("policy: {link:?} leads to {text:?}, part of the system; not followed");
                 continue;
             }
             for new in names.through(&value, &link, text.to_owned(), meta.is_dir()) {
-                if !values.contains(&new) {
-                    eprintln!("policy: {link} leads to {text}; the rule on {first} covers it");
-                    values.push(new);
+                if values.contains(&new) {
+                    continue;
                 }
+                if values.len() > MAX_FOLLOWED {
+                    eprintln!(
+                        "policy: more than {MAX_FOLLOWED} links lead out of {first:?}; the rest are not followed"
+                    );
+                    return values.split_off(1);
+                }
+                eprintln!("policy: {link:?} leads to {text:?}; the rule on {first:?} covers it");
+                if meta.is_dir() {
+                    pending.push_back(new.clone());
+                }
+                values.push(new);
             }
         }
     }
@@ -182,8 +211,17 @@ pub fn values_behind(names: Names, first: &str, excepted: &dyn Fn(&str) -> bool)
 
 /// The symbolic links under `base` that `reaches` accepts, nearest first,
 /// without leaving its filesystem: a network mount can take minutes to list.
+/// `/proc` is not searched: the links there (`cwd`, `exe`, `fd`) are the
+/// kernel's account of each process, and lead to any file one happens to use.
 fn links_in(base: &Path, reaches: &dyn Fn(&str) -> bool, left: &mut usize) -> Vec<String> {
     let mut links = Vec::new();
+    if base.starts_with("/proc") {
+        eprintln!(
+            "policy: links in {:?} are not followed",
+            base.to_string_lossy()
+        );
+        return links;
+    }
     // Absent, or a file: there is nothing inside it to look for.
     let Ok(device) = std::fs::metadata(base).map(|m| m.dev()) else {
         return links;
@@ -195,8 +233,8 @@ fn links_in(base: &Path, reaches: &dyn Fn(&str) -> bool, left: &mut usize) -> Ve
             Err(e) if e.kind() == std::io::ErrorKind::NotADirectory => continue,
             Err(e) => {
                 eprintln!(
-                    "policy: {}: {e}; links in it are not followed",
-                    dir.display()
+                    "policy: {:?}: {e}; links in it are not followed",
+                    dir.to_string_lossy()
                 );
                 continue;
             }
@@ -204,8 +242,7 @@ fn links_in(base: &Path, reaches: &dyn Fn(&str) -> bool, left: &mut usize) -> Ve
         for entry in entries {
             if *left == 0 {
                 eprintln!(
-                    "policy: {} holds more than {MAX_ENTRIES} entries; links beyond them are not followed",
-                    base.display()
+                    "policy: {:?} holds more than {MAX_ENTRIES} entries; links beyond them are not followed", base.to_string_lossy()
                 );
                 return links;
             }
@@ -213,12 +250,18 @@ fn links_in(base: &Path, reaches: &dyn Fn(&str) -> bool, left: &mut usize) -> Ve
             let (path, kind) = match entry.and_then(|e| Ok((e.path(), e.file_type()?))) {
                 Ok(found) => found,
                 Err(e) => {
-                    eprintln!("policy: an entry of {}: {e}; not followed", dir.display());
+                    eprintln!(
+                        "policy: an entry of {:?}: {e}; not followed",
+                        dir.to_string_lossy()
+                    );
                     continue;
                 }
             };
             let Some(text) = path.to_str() else {
-                eprintln!("policy: {} is not UTF-8; not followed", path.display());
+                eprintln!(
+                    "policy: {:?} is not UTF-8; not followed",
+                    path.to_string_lossy()
+                );
                 continue;
             };
             if !reaches(text) {
@@ -230,7 +273,9 @@ fn links_in(base: &Path, reaches: &dyn Fn(&str) -> bool, left: &mut usize) -> Ve
                 if std::fs::symlink_metadata(&path).is_ok_and(|m| m.dev() == device) {
                     pending.push_back(path);
                 } else {
-                    eprintln!("policy: {text} is another filesystem; links in it are not followed");
+                    eprintln!(
+                        "policy: {text:?} is another filesystem; links in it are not followed"
+                    );
                 }
             }
         }
@@ -244,6 +289,7 @@ mod tests {
 
     use super::*;
     use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
 
     /// `kept/` is what a rule names and `out/` is where its links lead. Every
     /// path below is written relative to the scratch directory.
@@ -301,10 +347,60 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// A linked file does not make the directory around it one that was already
+    /// searched: `out/` is reached last, by a chain, after one of its files.
+    #[test]
+    fn a_directory_is_followed_after_one_of_its_files() {
+        let (dir, behind) = tree("order");
+        for (link, target) in [
+            ("kept/a", "out/f"),
+            ("kept/b", "one"),
+            ("one/c", "two"),
+            ("two/d", "out"),
+        ] {
+            let _ = std::fs::create_dir(dir.join(target));
+            symlink(dir.join(target), dir.join(link)).unwrap();
+        }
+        let expect = ["one", "out", "out/f", "two"];
+        assert_eq!(behind(Names::Under, "kept", ""), expect);
+        assert_eq!(
+            behind(Names::Glob, "kept/**", ""),
+            ["one/**", "out/**", "out/f", "two/**"]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Every open is compared with every value, so a directory full of links
+    /// cannot add them all.
+    #[test]
+    fn a_directory_full_of_links_adds_a_bounded_number() {
+        let (dir, behind) = tree("many");
+        for i in 0..MAX_FOLLOWED + 50 {
+            std::fs::write(dir.join(format!("out/{i}")), b"").unwrap();
+            symlink(dir.join(format!("out/{i}")), dir.join(format!("kept/{i}"))).unwrap();
+        }
+        assert_eq!(behind(Names::Under, "kept", "").len(), MAX_FOLLOWED);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// The kernel's links under `/proc` name whatever a process is using. This
+    /// one's lead to its working directory and its own binary.
+    #[test]
+    fn the_links_of_a_process_are_not_followed() {
+        let own = format!("/proc/{}", std::process::id());
+        assert!(
+            std::fs::read_link(format!("{own}/cwd")).is_ok(),
+            "the control"
+        );
+        assert!(values_behind(Names::Under, &own, &|_| false).is_empty());
+    }
+
     #[test]
     fn what_would_block_ordinary_programs_is_not_followed() {
         let (dir, behind) = tree("benign");
         symlink("/dev/null", dir.join("kept/masked")).unwrap();
+        symlink("/usr/bin/env", dir.join("kept/tool")).unwrap();
+        symlink("/usr/lib", dir.join("kept/library")).unwrap();
         symlink("/", dir.join("kept/root")).unwrap();
         symlink("..", dir.join("kept/up")).unwrap();
         symlink("nowhere", dir.join("kept/dangling")).unwrap();

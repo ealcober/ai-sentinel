@@ -55,7 +55,7 @@ Benign programs with and without point 1's filter, same exit code and same outpu
 
 ## Point 1 — A program renames or links a protected file and opens it by the new name
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **1. Challenge.** Four ways to close it, compared:
 - **Refuse the syscalls that give an existing file another name,** in the filter: `link`, `linkat`,
@@ -106,7 +106,7 @@ that way. The comments above are rewritten and declared in the commit.
 
 ## Point 2 — `${workspace}`, `${home}` and `--escalate` are compared as they were spelled
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **1. Challenge.** The open is judged by its canonical path and the rule by the operator's spelling. A
 project opened through a symbolic link is ordinary, and so is a `/home` that is itself a link. The
@@ -152,7 +152,7 @@ prefix. The comment on `${workspace}` in `run.rs` says the daemon resolves it.
 
 ## Point 3 — A rule whose own path is a symbolic link matches nothing
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **1. Challenge.** `~/.aws` kept in a dotfiles directory is a link, and the skeleton policy names
 `${home}/.aws/**`. No open can match that rule, by either name. Refusing such a policy would turn a
@@ -183,7 +183,7 @@ on a link covers.
 
 ## Point 4 — A name the file already had is another path, and the README says so
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **1. Challenge.** A hard link made before the session is a second canonical path of the same file, and a
 rule names paths. Point 1 stops a session from making one. Asking about every file with several names
@@ -203,7 +203,7 @@ another name when the session started is judged by the name it is opened with."*
 
 ## Point 5 — A file inside a protected directory is a symbolic link to somewhere else
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **1. Challenge.** `~/.aws` is a real directory and `~/.aws/credentials` is a link into a dotfiles
 directory. The open is judged as the target, which `${home}/.aws/**` does not name. Three ways to close it:
@@ -216,15 +216,20 @@ directory. The open is judged as the target, which `${home}/.aws/**` does not na
   last two rows of the second table being refused by the binaries of `df48855`.
 
 **2. Verification.** Safe, in one direction only, as in point 3: only `deny` and `escalate` widen. What it
-must not do is block ordinary programs, so three targets are not followed: a device (a masked `systemd`
-unit is a link to `/dev/null`), a directory that contains the one searched, and one that does not exist.
+must not do is block ordinary programs, so four targets are not followed: a device (a masked `systemd`
+unit is a link to `/dev/null`), what the system installs (`/usr` and its like: on the host, `~/.local` has
+four links into it), a directory that contains the one the link is in or the one the rule names, and one
+that does not exist. The links in `/proc` are not followed either: they lead to whatever a process uses.
 A link the rule's `except` names is left alone. An `except` on a path below a linked directory is not
 carried over to the target, which refuses more. The search does not leave its filesystem, except through
-a link, and reads at most 10 000 entries for each value of a rule. Every link not followed is reported on
-stderr, except a device and one the rule already covers.
+a link. Each value of a rule reads at most 10 000 entries and gains at most 256 values, because every open
+is compared with each and a session can leave links for the next one. Every link not followed is reported
+on stderr, with its name quoted, except a device, one the `except` names and one the rule already covers.
 
 **Limits, stated:** a pattern with no directory, such as `**/.env`, is not searched. The links are the
-ones there when the session registers.
+ones there when the session registers. A target whose name holds `*`, `?` or `[` cannot be written in a
+glob, so a `path_glob` rule does not cover it (point 2). A link left in a protected directory of the
+workspace makes the next session refuse what it leads to: more is refused, never less.
 
 **3. Implementation.** `crates/aisme-agentd/src/links.rs`, new: `values_behind` takes one value of a rule and
 returns those to add. `Names` says how a value names files: `path_under`, `path_glob` or an `--escalate`
@@ -235,14 +240,18 @@ prefix.
 **4. Tests.**
 - New in `links.rs`: `a_linked_file_and_a_linked_directory_are_covered_by_every_kind_of_rule`,
   `a_link_inside_what_a_link_leads_to_is_followed_and_a_loop_ends`,
+  `a_directory_is_followed_after_one_of_its_files`,
+  `a_directory_full_of_links_adds_a_bounded_number`,
+  `the_links_of_a_process_are_not_followed`,
   `what_would_block_ordinary_programs_is_not_followed` and
   `the_search_is_bounded_and_takes_the_nearest_first`.
 - New, `session.rs`: `a_file_linked_into_a_protected_directory_is_protected`, by both names, with `deny` and
   with `--escalate`, and a file beside the target that is still read.
 - **Acceptance:** `cargo test --workspace` passes, and those tests turn red with each of these undone: the
-  search for a rule, the search for a prefix, the `except`, the device, the enclosing directory, and the
-  links behind a link.
-- **Measured 2026-12-30:** as written, 467 passed. Predicted under 0.5 s for a rule on a whole home, whose
+  search for a rule, the search for a prefix, the `except`, the device, the system's files, `/proc`, the
+  bound on values, the enclosing directory, and the links behind a link.
+- **Measured 2026-12-30:** as written, 470 passed. A protected directory with 9 000 links to as many files
+  holds a registration for 0.04 s, and 23 s without the bound on values. Predicted under 0.5 s for a rule on a whole home, whose
   search reaches the bound; measured 0.7 s the first time and 0.09 s the second, in a debug build. A
   directory such as `~/.ssh` takes under 1 ms.
 
@@ -269,3 +278,30 @@ prefix.
 3. That no program of the benign corpus renames in trap mode. The nine above were run; the corpus was not.
 4. That the aarch64 filter builds: its list is written, and no aarch64 build was made, as in `docs/24`
    register item 17.
+
+## Audit seal (challenge-revision), 2026-12-30
+
+- **State:** sealed and audited.
+- **Scope:** points 1 to 5, implemented in `df48855` and `f754723`. The seal says that a rule holds
+  whatever the file is called; it says nothing about other ways around trap mode.
+- **Files audited:** `crates/aisme-linux/src/seccomp.rs`, `crates/aisme-agentd/src/ipc.rs`,
+  `crates/aisme-agentd/src/links.rs`, `crates/aisme-cli/src/run.rs`, `crates/aisme-cli/src/main.rs`,
+  `crates/aisme-cli/tests/session.rs`, `deploy/policy/skeleton.aisme`, `README.md`,
+  `tools/sensor-study-batch/`.
+- **Symbols and their callers,** in `crates/aisme-agentd/src/ipc.rs` unless named:
+  - `REFUSED_EPERM` (`seccomp.rs`) -> `filter_program`;
+  - `resolved_path` -> `resolved_pattern`, `compile_for_session`, `cover_link_targets`, `escalate_prefixes`;
+  - `cover_link_targets` -> `compile_for_session` -> `register_session`;
+  - `escalate_prefixes` -> `register_session`;
+  - `values_behind` (`links.rs`) -> `cover_link_targets` and `escalate_prefixes`;
+  - `parse` (`run.rs`) -> refuses a relative `--escalate`.
+- **What the audit corrected,** all in point 5: a linked file hid the link to its directory; links in `/proc`
+  and links into the system were followed; the number of values had no bound; names were printed raw.
+- **Technical verification:** `cargo test --workspace` 470 passed, 0 failed; clippy 0 warnings; `cargo fmt`,
+  `verify-docs`, `verify-layering`, `test-skeleton` and `secret-scan` pass; M8 on the host `PASS`. Thirteen
+  reversals, at least one for each of points 1, 2, 3 and 5, turn the tests the plan names red. Point 4 is text.
+- **Constraints a later change keeps:**
+  - no call gives an existing file another name in trap mode, unless both names are decided on;
+  - a rule and an open are compared in canonical form;
+  - only `deny` and `escalate` rules widen, never an `allow` or an `except`;
+  - what a session can leave on disk adds a bounded amount of work to the next registration.

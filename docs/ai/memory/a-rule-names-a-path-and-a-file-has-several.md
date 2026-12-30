@@ -17,7 +17,8 @@ leaves three ways for a rule to stop applying in silence:
 - **The file is a link.** The directory is the one the rule names and the file inside it lives
   elsewhere, as a dotfiles directory keeps it. The daemon follows the links it finds there at
   registration (`crates/aisme-agentd/src/links.rs`). Following every link breaks ordinary programs: a
-  masked `systemd` unit is a link to `/dev/null`, and a link to a parent would protect everything.
+  masked `systemd` unit is a link to `/dev/null`, a tool in `~/.local` is a link
+  into `/usr`, and a link to a parent would protect everything.
 
 **Why it matters:** a rule that cannot match looks exactly like a rule that had nothing to match.
 

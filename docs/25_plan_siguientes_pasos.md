@@ -27,7 +27,7 @@ closes, so an interrupted session resumes at the first step that is not done.
 | `docs/21` | 2 `IMPLEMENTADO`, 5 `AMPLIADO` | points 3–6 are implemented as `docs/22` point 35; point 7 is already in `rec.sh` |
 | `docs/22` | 33 `AUDITADO`, 3 `IMPLEMENTADO`, 6 `AMPLIADO`, 1 `PENDIENTE` | implement 35, 36, 37, 40, 41, 42; amplify 43; audit 11, 38, 39 |
 | `docs/23` + `docs/24` | 10 `AUDITADO`, 45 `PENDIENTE` | amplify, in `docs/24`'s order |
-| `docs/26` | 5 `IMPLEMENTADO` | audit |
+| `docs/26` | 5 `AUDITADO` | nothing |
 
 ---
 
@@ -68,11 +68,11 @@ closes, so an interrupted session resumes at the first step that is not done.
 
 ## Step 2-bis — Implement `docs/26`: the names of a file
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 - **Why:** a trap-mode rule has to hold when the session renames the file and when the operator wrote the
   rule through a symbolic link, or keeps a protected file somewhere else and links it.
-- **Implemented 2026-12-30,** its five points. **Next:** `/challenge-revision docs/26`.
+- **Implemented 2026-12-30,** its five points, **and audited and sealed the same day.**
 
 ## Step 3 — Implement `docs/22`'s amplified points
 

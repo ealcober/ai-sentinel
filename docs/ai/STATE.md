@@ -397,11 +397,11 @@ none in F2's scope except the trap's own fixes: points 31, 32, 45–50, 52 and 5
   trap-mode session never ended before Linux 6.11 (point 52), and `/proc/self` named the supervisor
   (point 53). M6 in a 6.8 guest gave its three verdicts as predicted. Open: a process that outlives
   its parent is refused (point 54).
-- **`docs/26` implemented 2026-12-30, to be audited:** a trap-mode rule holds when the session renames or
+- **`docs/26` audited and sealed 2026-12-30:** a trap-mode rule holds when the session renames or
   links the file (the filter refuses the five calls), when `--scope`, `${home}` or `--escalate` goes
   through a symbolic link, when the rule's own path is one, and when a file inside the protected
   directory is one (point 5, `crates/aisme-agentd/src/links.rs`). M8 has four new routes and passes.
-- **`cargo test --workspace`: 467 passed, 0 failed** (2026-12-30). `a_killed_tail_loses_nothing` can
+- **`cargo test --workspace`: 470 passed, 0 failed** (2026-12-30). `a_killed_tail_loses_nothing` can
   fail on a loaded machine (`docs/24` point 55, open). The one red test, which expected
   the sealed fixture's provenance to be empty, builds its own (`docs/24` point 50). The commit gate
   runs no tests, which is how it went unnoticed (`docs/24` point 51, open).

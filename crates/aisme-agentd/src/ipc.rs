@@ -745,7 +745,7 @@ fn resolved_path(spelled: &str) -> Option<String> {
         match std::fs::canonicalize(asked) {
             Ok(real) => {
                 let Some(real) = real.to_str() else {
-                    eprintln!("policy: {asked} leads to a name that is not UTF-8; not followed");
+                    eprintln!("policy: {asked:?} leads to a name that is not UTF-8; not followed");
                     return None;
                 };
                 let joined = format!(
@@ -767,7 +767,7 @@ fn resolved_path(spelled: &str) -> Option<String> {
                 ) => {}
             // The rule keeps the spelling, and the operator is told: a link
             // behind a directory nobody could read is not a link that is absent.
-            Err(e) => eprintln!("policy: {asked}: {e}; a symbolic link in it is not followed"),
+            Err(e) => eprintln!("policy: {asked:?}: {e}; a symbolic link in it is not followed"),
         }
     }
     None
@@ -791,7 +791,7 @@ pub const GLOB_CHARS: [char; 3] = ['*', '?', '['];
 /// has no escape, so such a target cannot be written in a pattern.
 pub fn literal_in_a_glob(path: String) -> Option<String> {
     if path.contains(GLOB_CHARS) {
-        eprintln!("policy: {path} holds a wildcard character, so no pattern can name it");
+        eprintln!("policy: {path:?} holds a wildcard character, so no pattern can name it");
         return None;
     }
     Some(path)

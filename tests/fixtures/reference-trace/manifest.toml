@@ -14,9 +14,9 @@
 # content; until it is sealed, the directory holds the schema only.
 
 schema = 1
-version = "1.1.0"
+version = "1.2.0"
 entry_count = 65554
-sha256 = "7d7776224e2facc90aad3e0510179bd430c02c72b875a929916db655d61af82b"
+sha256 = "bcaeac0d190ff50545c7585d1f06cbf759934b259b449b423bcfb550752842ba"
 produced_by = "aisme run under aisme-agentd --run --sensor (ADR-14, by ADR-11's mechanism), with the declaration hook; sealed by cargo xtask seal-trace"
 licence = "Apache-2.0"   # tests/ per LICENSE.md
 provenance = "a real Claude Code session on this repository — an actual working session, not a script"
@@ -28,6 +28,6 @@ agent = "Claude Code 2.1.356"
 model = "opus"
 repository_commit = "197e589aee9c06ccba9d24084270267c6baaadb3"
 wallclock_seconds = 252
-attributed = 13383
+attributed = 13330
 ambiguous = 7828
-unattributed = 44305
+unattributed = 44358

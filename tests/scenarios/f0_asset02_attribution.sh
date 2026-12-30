@@ -34,7 +34,8 @@
 # server, the helper and the agent's own open counted and not attributed; and no
 # event dropped in the kernel despite the burst (point 30). Predicted for this
 # topology: attributed equals the tool's opens (4 010 in run 7, the burst);
-# background 1; unconfirmed 1 or more; agent 1 or more; dropped 0.
+# background, unconfirmed and agent 1 or more, since a process opens its loader's
+# and locale's files before its own (60, 34 and 13 on 2026-12-30); dropped 0.
 # The drop check is seen failing with a one-page ring: point 36's canary.
 
 B=${AISME_ROOT:-/usr/lib/aisme}
@@ -87,8 +88,8 @@ PY
 # process tree: hooks run through `sh -c`, so a declarer's parent is a hook shell
 # and its grandparent the agent; the tool is the agent's direct child; a server
 # started before the call (an MCP server, at launch) acts during it; the agent
-# opens a file itself (an in-process tool); and the tool bursts ~20 000 opens,
-# which an 819-event ring behind a slow tick cannot hold. The payloads are files,
+# opens a file itself (an in-process tool); and the tool bursts as many opens as
+# the image has shared objects, up to 20 000 (4 010 on ubuntu-24.04). The payloads are files,
 # so no quoting can break them. The tool writes its own pid: what it opened is
 # then known from the WAL's lineage, independently of the recorder's rule.
 printf '%s\n' "$PRE" > "$W/pre.json"

@@ -605,9 +605,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&outside);
     }
 
-    /// A session can allocate a pseudo-terminal, open its terminal side and
-    /// create nothing in `/dev/pts`, and the scope still denies a write outside
-    /// the workspace (`docs/21` point 5).
+    /// A session can allocate a pseudo-terminal and open its terminal side, and
+    /// the scope still denies a write outside the workspace (`docs/21` point 5).
+    /// That nothing can be created in `/dev/pts` is not checked here: the
+    /// directory is root's, so its own permissions refuse it first.
     #[test]
     fn a_pseudo_terminal_can_be_allocated_and_the_scope_still_denies() {
         if !probe().available() {

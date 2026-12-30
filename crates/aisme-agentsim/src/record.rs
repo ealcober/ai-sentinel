@@ -9,7 +9,7 @@
 //! actions, and an action belongs to the declaration made by a process in its
 //! own **ancestry** — or, when exactly one call is in flight, to that call, if
 //! the action descends from an **agent** child that was born in the call
-//! (`docs/22` point 28) and whose subtree sourced the agent's tool shell
+//! (`docs/22` point 28) and whose subtree read the agent's tool shell
 //! snapshot (for Claude Code, `~/.claude/shell-snapshots/`); a child born in a
 //! call without it is a helper of the agent's own, counted as unconfirmed
 //! (point 40). The agent is found from the declarers' lineage
@@ -55,6 +55,9 @@ const MAX_ANCESTRY: usize = 64;
 // moves the directory `attributed` falls to 0 and `seal-trace` refuses, so the
 // failure is loud.
 const TOOL_SHELL_MARKER: &str = "/.claude/shell-snapshots/";
+
+/// The bits of an open's flags that say read, write or both; zero is read-only.
+const O_ACCMODE: u32 = 0o3;
 
 /// What a recording recovered, and what it could not use.
 pub struct Recorded {
@@ -553,7 +556,11 @@ struct Known<'a> {
     confirmed: BTreeSet<u32>,
 }
 
-/// Whether this event opens the tool shell's snapshot.
+/// Whether this event opens the tool shell's snapshot to read it.
+///
+/// The shell that **writes** the snapshot is the agent's own: Claude Code starts
+/// one at the first command, which reads the user's profile and saves the result
+/// (measured in the reference recording: one writer, 35 readers).
 fn opens_tool_marker(event: &RawEvent) -> bool {
     if event.kind.decode() != Ok(EventKind::FileOpen) {
         return false;
@@ -562,7 +569,8 @@ fn opens_tool_marker(event: &RawEvent) -> bool {
         return false;
     };
     let len = usize::from(file.path_len).min(file.path.len());
-    String::from_utf8_lossy(&file.path[..len]).contains(TOOL_SHELL_MARKER)
+    let read_only = file.flags & O_ACCMODE == 0;
+    read_only && String::from_utf8_lossy(&file.path[..len]).contains(TOOL_SHELL_MARKER)
 }
 
 /// The agent's children whose subtree sourced the tool's shell snapshot.
@@ -1033,6 +1041,27 @@ mod tests {
         assert_eq!(tokens, vec![call, call, call, 0, 0]);
         assert_eq!((recorded.unconfirmed, recorded.unattributed), (2, 2));
         assert_eq!(recorded.background, 0);
+    }
+
+    /// The shell that writes the snapshot is not a tool's (`docs/22` point 40): the
+    /// agent starts it during the first call, and it opens the same path.
+    #[test]
+    fn the_shell_that_writes_the_snapshot_is_unconfirmed() {
+        let mut write = open(120, 100, 12_000, SNAPSHOT);
+        // `O_WRONLY | O_CREAT | O_TRUNC`, and `O_APPEND` after: as recorded.
+        write.payload.file.flags = 0o1101;
+        let mut append = open(120, 100, 13_000, SNAPSHOT);
+        append.payload.file.flags = 0o2101;
+        let events = vec![
+            declaration(101, 100, 10_000, 7),
+            open(120, 100, 11_000, "/home/u/.profile"),
+            write,
+            append,
+            open(130, 100, 14_000, SNAPSHOT),
+            ended(102, 100, 20_000, 7),
+        ];
+        let recorded = from_events(&events);
+        assert_eq!((recorded.unconfirmed, recorded.unattributed), (3, 3));
     }
 
     /// With several calls in flight only a tool shell is ambiguous: a helper is

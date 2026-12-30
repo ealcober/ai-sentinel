@@ -35,7 +35,7 @@ Sum: 97 + 14 + 6 + 2 + 24 + 2 = **145**.
 
 ## Point 1 — ADR-10 permits one recording, and the attempt was it
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented** by `docs/adr/11_one-re-record-of-the-reference-trace.md`, which supersedes ADR-10 for
 one re-record. ADR-14 supersedes it in turn for attempt 5 (`docs/22` point 31).
@@ -90,7 +90,7 @@ commit; ADR-10 says it needs superseding first. Open: the owner's (a) or (b).
 
 ## Point 2 — The recording's scope set
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented** in `tools/reference-recording/rec.sh`: `SCOPES=(--scope /)`, with the smoke run
 (`rec.sh smoke`) before any load. Attempt 4 ran under it and printed `SMOKE PASS` (`docs/22`
@@ -170,7 +170,7 @@ which the smoke settles.
 
 ## Point 3 — The plan and `docs/20` say the agent is refused no write
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented 2026-12-30** as `docs/22` point 35, under A.
 
@@ -208,7 +208,7 @@ point 2's choice, which selects the wording.
 
 ## Point 4 — The README's scope advice does not let Claude Code save its state
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented 2026-12-30** as `docs/22` point 35: the README shows both commands.
 
@@ -270,7 +270,7 @@ the same table row by row. CHANGELOG *Changed*.
 
 ## Point 5 — Pseudo-terminals are refused in every scoped session
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented 2026-12-30** as `docs/22` point 35.
 
@@ -325,7 +325,7 @@ binary; the repository's two `posix_openpt` call sites are its only pty users. N
 
 ## Point 6 — Kernel pseudo-files and GPU nodes are refused, and no narrow rule can admit them
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented 2026-12-30** as `docs/22` point 35, in `docs/design/02_aisme-run.md` §5.
 
@@ -365,7 +365,7 @@ passes.
 
 ## Point 7 — The recording procedure miscounted, and its first summary was split by a peek
 
-**Estado:** IMPLEMENTADO
+**Estado:** AUDITADO
 
 **Implemented** in `tools/reference-recording/rec.sh`: `stop` reads a copy without the cursor and counts
 `outcome=Denied inferred`, and `session` stamps `started` and `stopped` around the session.

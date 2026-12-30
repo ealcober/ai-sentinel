@@ -109,6 +109,14 @@ fn parse(args: &[&str]) -> Result<(String, Meta, Option<String>), String> {
     const USAGE: &str = "usage: cargo xtask seal-trace <wal-dir> --agent <name and version> \
                          --model <model> --wallclock <seconds> [--commit <sha>] \
                          [--version <x.y.z>] [--out <dir>]";
+    // A flag with no value is an error and not an absent flag: `--out` read as
+    // absent would seal into the fixture.
+    for (i, name) in args.iter().enumerate() {
+        let value = args.get(i + 1);
+        if name.starts_with("--") && value.is_none_or(|v| v.starts_with("--")) {
+            return Err(format!("{name} needs a value; {USAGE}"));
+        }
+    }
     let flag = |name: &str| {
         args.iter()
             .position(|a| *a == name)
@@ -480,6 +488,31 @@ mod tests {
         let m = crate::assets::read(&dir.to_string_lossy()).unwrap();
         assert_eq!(m.version, "1.1.0");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `--out` with its value forgotten must not seal into the fixture
+    /// (`docs/22` point 42).
+    #[test]
+    fn a_flag_without_its_value_is_refused() {
+        let whole = [
+            "wal",
+            "--agent",
+            "a",
+            "--model",
+            "m",
+            "--wallclock",
+            "1",
+            "--commit",
+            "c",
+        ];
+        assert!(parse(&whole).is_ok(), "the control");
+        for tail in [
+            &["--out"][..],
+            &["--version"],
+            &["--out", "--version", "2.0.0"],
+        ] {
+            assert!(parse(&[&whole[..], tail].concat()).is_err(), "{tail:?}");
+        }
     }
 
     #[test]

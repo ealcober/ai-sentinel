@@ -19,8 +19,8 @@ to read it.
 ## In flight
 
 Nothing. **M6 in a guest** (`docs/25` step 1) gave its three verdicts on kernel 6.8 on 2026-12-30, and
-`docs/24` is sealed for the trap's points. `docs/26` is audited and sealed; `docs/27`
-is implemented and awaits its audit; `docs/25` step 3 follows it.
+`docs/24` is sealed for the trap's points. `docs/26` and `docs/27` are audited and
+sealed; `docs/25` step 3 follows them.
 The rebuilt script embeds a static probe (sha256 `5a98d31ec1573b15`); `build_m6_probe.sh --check`
 says whether the embedded bytes still match `m6_probe.c`.
 

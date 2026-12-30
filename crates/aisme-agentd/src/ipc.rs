@@ -33,6 +33,9 @@ pub struct Peer {
     pub pid: Option<i32>,
     /// Whether that pid sits inside a session cgroup.
     pub in_session_cgroup: bool,
+    /// The session whose cgroup that is, when its name says one: the only id
+    /// a process inside a session may register (`docs/27` point 2).
+    pub session: Option<u64>,
 }
 
 impl Peer {
@@ -48,6 +51,7 @@ impl Peer {
             uid,
             pid: None,
             in_session_cgroup: false,
+            session: None,
         }
     }
 
@@ -101,7 +105,21 @@ pub fn peer_of(stream: &UnixStream) -> std::io::Result<Peer> {
         uid: cred.uid,
         pid: Some(cred.pid),
         in_session_cgroup: in_session_cgroup(cred.pid),
+        session: std::fs::read_to_string(format!("/proc/{}/cgroup", cred.pid))
+            .ok()
+            .and_then(|text| innermost_session(&text)),
     })
+}
+
+/// The innermost session a `/proc/<pid>/cgroup` names: a session started inside
+/// another one is itself, and not the one around it.
+fn innermost_session(cgroup: &str) -> Option<u64> {
+    cgroup
+        .lines()
+        .flat_map(|line| line.rsplit('/'))
+        .filter_map(|name| name.strip_prefix("aisme-"))
+        .find(|id| id.len() == 16)
+        .and_then(|id| u64::from_str_radix(id, 16).ok())
 }
 
 /// Whether a pid sits in one of AISME's session cgroups.
@@ -989,6 +1007,17 @@ fn register_session(
     // The codec has no unsigned integer and a session id is an opaque token:
     // the same bits go back out.
     let session_id = u64::from_ne_bytes(raw.to_ne_bytes());
+    // `aisme run` joins its session's cgroup before it registers. A supervised
+    // program could otherwise register an id of its own making and write records
+    // under it (`docs/27` point 2). A cgroup that names no session is refused
+    // too: absent evidence is not "the user".
+    if peer.in_session_cgroup && peer.session != Some(session_id) {
+        return rpc::error(
+            request.id,
+            ErrorCode::InvalidParams,
+            "a process inside a session may register that session only",
+        );
+    }
     // The one place in this protocol where a client's string becomes a
     // filesystem operation, so it is constrained before it is stored rather
     // than before it is used: a value that reaches the struct has already been
@@ -1239,6 +1268,15 @@ struct Requests {
     eof: bool,
 }
 
+/// The longest request line this server buffers.
+///
+/// Every program of the session reaches this socket, and a line that never ends
+/// would grow this process past its memory budget (`budgets.toml`) and rescan the buffer
+/// at each read. The longest request in use is a `decideOpen` whose 4 096-byte
+/// path is escaped in full, under 25 KiB; [`MAX_CONNECTIONS`] lines of this
+/// length are 4 MiB.
+const MAX_REQUEST: usize = 64 * 1024;
+
 impl Requests {
     const fn new(fd: std::os::fd::RawFd) -> Requests {
         Requests {
@@ -1264,6 +1302,12 @@ impl Requests {
                 }
                 let line = String::from_utf8_lossy(&std::mem::take(&mut self.buf)).into_owned();
                 return Ok(Some((line, self.pending.take())));
+            }
+            if self.buf.len() > MAX_REQUEST {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("a request line is longer than {MAX_REQUEST} bytes"),
+                ));
             }
             self.fill()?;
         }
@@ -1433,7 +1477,20 @@ fn serve_connection(
     let _stream = stream;
     let mut supervises = None;
     {
-        while let Some((line, received)) = requests.next()? {
+        loop {
+            let (line, received) = match requests.next() {
+                Ok(Some(request)) => request,
+                Ok(None) => break,
+                Err(e) => {
+                    // Said to the caller before the connection closes: what is
+                    // left of an oversized line cannot be read as a request.
+                    if e.kind() == std::io::ErrorKind::InvalidData {
+                        let why = rpc::error(None, ErrorCode::InvalidRequest, &e.to_string());
+                        writeln!(writer, "{why}")?;
+                    }
+                    return Err(e);
+                }
+            };
             if line.trim().is_empty() {
                 continue;
             }
@@ -1954,6 +2011,7 @@ mod tests {
             uid: OWNER,
             pid: Some(10),
             in_session_cgroup: false,
+            session: None,
         }
     }
 
@@ -1962,6 +2020,7 @@ mod tests {
             uid: OWNER,
             pid: Some(11),
             in_session_cgroup: true,
+            session: Some(0x0123_4567_89ab_cdef),
         }
     }
 
@@ -1970,6 +2029,7 @@ mod tests {
             uid: OWNER + 1,
             pid: Some(12),
             in_session_cgroup: false,
+            session: None,
         }
     }
 
@@ -2631,6 +2691,75 @@ mod tests {
         );
     }
 
+    /// A process inside a session registers that session and no other, so it has
+    /// no id to write records under (`docs/27` point 2). `aisme run` is inside
+    /// its own when it registers, which is the control.
+    #[test]
+    fn a_process_inside_a_session_registers_that_session_only() {
+        let register = |id: i64, peer: &Peer| {
+            let line = format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"registerSession","params":{{"session_id":{id}}}}}"#
+            );
+            let mut carried = Ancillary::default();
+            let answer = serve_line(
+                &line,
+                peer,
+                OWNER,
+                &mut Declarations::new(),
+                &mut None,
+                &mut carried,
+                &Supervision::new(None),
+            );
+            (carried.registered.is_some(), answer)
+        };
+        assert!(register(ID, &agent()).0, "the control");
+        let (accepted, answer) = register(5, &agent());
+        assert!(
+            !accepted && answer.contains("that session only"),
+            "{answer}"
+        );
+        let unnamed = Peer {
+            session: None,
+            ..agent()
+        };
+        assert!(
+            !register(5, &unnamed).0,
+            "an unnamed cgroup read as the user"
+        );
+
+        let nested = "0::/user.slice/aisme-00000000000000aa/x/aisme-00000000000000bb/y\n";
+        assert_eq!(innermost_session(nested), Some(0xbb));
+        assert_eq!(innermost_session("0::/user.slice/aisme-probe-1\n"), None);
+    }
+
+    /// A line that never ends is refused by name and its connection closed,
+    /// and the longest legitimate request is served (`docs/27` point 6).
+    #[test]
+    fn a_request_line_has_a_maximum_length() {
+        let (path, _supervision) = server("ipc-long");
+        let longest = "\\u0001".repeat(4096);
+        let client = connect(&path);
+        let patience = std::time::Duration::from_secs(5);
+        client.set_read_timeout(Some(patience)).unwrap();
+        let served = ask(
+            &client,
+            &format!(
+                r#"{{"jsonrpc":"2.0","id":1,"method":"decideOpen","params":{{"session_id":7,"path":"{longest}"}}}}"#
+            ),
+        );
+        assert_eq!(served.get("id").and_then(json::Value::as_int), Some(1));
+
+        // No newline, and the write side stays open: only the bound answers.
+        let mut writer = client.try_clone().unwrap();
+        writer.write_all(&vec![b'x'; MAX_REQUEST + 1]).unwrap();
+        let mut reader = BufReader::new(client);
+        let mut reply = String::new();
+        reader.read_line(&mut reply).unwrap();
+        assert!(reply.contains(&MAX_REQUEST.to_string()), "{reply}");
+        reply.clear();
+        assert_eq!(reader.read_line(&mut reply).unwrap(), 0, "still open");
+    }
+
     /// `decideOpen` from any connection but the one that registered the session
     /// is refused, and leaves no record (`docs/27` point 2).
     #[test]
@@ -2785,8 +2914,8 @@ mod tests {
         assert!(carried.registered.is_none());
     }
 
-    /// `setPolicyGeneration` is accepted from a local peer, refused from one
-    /// that is not, and the number reaches the next `getCapabilities`.
+    /// `setPolicyGeneration` is accepted from the user, refused from another uid
+    /// and from inside a session, and the number reaches the next `getCapabilities`.
     #[test]
     fn the_generation_is_told_once_and_answered_thereafter() {
         let mut told = None;
@@ -2845,6 +2974,12 @@ mod tests {
                 .and_then(json::Value::as_str),
             Some("accepted")
         );
+        assert_eq!(told, Some(aisme_core::policy::PolicyGeneration(7)));
+
+        // The agent runs as the same user and is refused by where it is: the
+        // number says which policy a record was made under (`docs/27` point 5).
+        let refused = send(&agent(), r#"{"generation":8}"#, &mut told);
+        assert!(refused.get("error").is_some(), "{refused:?}");
         assert_eq!(told, Some(aisme_core::policy::PolicyGeneration(7)));
 
         // A generation that is absent or negative is refused, never defaulted:
@@ -3134,9 +3269,8 @@ mod tests {
 
     /// The bound is a **named refusal**, not a silent queue.
     ///
-    /// The socket is uid-matched, so the party that could exhaust it is the
-    /// owner rather than the agent — but an unbounded accept loop would let
-    /// anything reaching the socket spawn threads until the 50 MB budget broke,
+    /// The socket is uid-matched, so what could exhaust it runs as the owner —
+    /// and an unbounded accept loop would let anything reaching the socket spawn threads until the 50 MB budget broke,
     /// which is a silent degradation where `I-19` wants a refusal that says so.
     #[test]
     fn the_connection_bound_refuses_by_name_and_the_daemon_keeps_serving() {

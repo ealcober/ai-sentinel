@@ -922,7 +922,8 @@ fn a_rule_holds_after_the_program_tries_to_rename_the_file() {
 }
 
 /// A supervised program cannot drop the rules it runs under by registering its
-/// own session again, nor answer for its supervisor (`docs/27` points 1 and 2).
+/// own session again, nor answer for its supervisor, nor register another to
+/// write under, nor set the policy generation (`docs/27` points 1, 2 and 5).
 ///
 /// This test is also the program: run again inside the session, with the file
 /// named in its environment, it says what the daemon answered it.
@@ -936,15 +937,19 @@ fn a_supervised_program_cannot_speak_for_its_supervisor() {
         let hex = own.trim().rsplit("/aisme-").next().expect("a session");
         let id = u64::from_str_radix(&hex[..16], 16).expect("a session id");
         let id = i64::from_ne_bytes(id.to_ne_bytes());
+        let other = id ^ 1;
         let socket = std::env::var_os("AISME_AGENTD_SOCKET").expect("the socket");
         let mut socket = std::os::unix::net::UnixStream::connect(socket).expect("connect");
         let mut replies = std::io::BufReader::new(socket.try_clone().expect("clone"));
-        for (method, extra) in [
-            ("registerSession", r#""trapping":true,"escalate":[]"#),
-            ("decideOpen", r#""pid":1,"path":"/etc/forged""#),
+        for (method, id, extra) in [
+            ("registerSession", id, r#","trapping":true,"escalate":[]"#),
+            ("decideOpen", id, r#","pid":1,"path":"/etc/forged""#),
+            ("registerSession", other, ""),
+            ("decideOpen", other, r#","pid":1,"path":"/etc/forged""#),
+            ("setPolicyGeneration", id, r#","generation":999"#),
         ] {
             let request = format!(
-                r#"{{"jsonrpc":"2.0","id":1,"method":"{method}","params":{{"session_id":{id},{extra}}}}}"#
+                r#"{{"jsonrpc":"2.0","id":1,"method":"{method}","params":{{"session_id":{id}{extra}}}}}"#
             );
             writeln!(socket, "{request}").expect("ask");
             let mut reply = String::new();
@@ -984,10 +989,13 @@ fn a_supervised_program_cannot_speak_for_its_supervisor() {
     let _ = server.wait();
     let _ = std::fs::remove_dir_all(&dir);
     assert!(stdout.contains("already registered"), "{stdout}");
-    assert!(
-        stdout.contains("no such session on this connection"),
+    assert_eq!(
+        stdout.matches("no such session on this connection").count(),
+        2,
         "{stdout}"
     );
+    assert!(stdout.contains("that session only"), "{stdout}");
+    assert!(stdout.contains("HumanPrincipal required"), "{stdout}");
     assert!(stdout.contains("OPEN None"), "{stdout}");
     assert_eq!(
         asked, 1,

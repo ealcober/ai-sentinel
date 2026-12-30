@@ -194,20 +194,20 @@ impl Method {
             // and the declaration grants nothing that would need protecting.
             | Method::DeclareToolCall => AuthClass::AnyAuthenticated,
             Method::RespondEscalation | Method::RevokeDevice => AuthClass::RemotePeer,
-            // The loader runs as root on this machine; the class that means
-            // "a process on this host, not a paired device" is the right one,
-            // and it is the same class `pairDevice` uses.
             Method::PairDevice
-            | Method::SetPolicyGeneration
             | Method::RegisterSession
             // The supervisor is a local process of the installing user, and it is
             // inside a session cgroup by construction — so `LocalPeer` and
             // never `HumanPrincipal`, which is the class that separates the
             // user from the agent (`F7.PS.08`).
             | Method::DecideOpen => AuthClass::LocalPeer,
-            Method::SetPolicy | Method::ManageGrant | Method::ManageSuppression => {
-                AuthClass::HumanPrincipal
-            }
+            // The loader is started by the operator and never from a session:
+            // the generation says which policy a record was made under, so a
+            // supervised program must not write it (`docs/27` point 5).
+            Method::SetPolicyGeneration
+            | Method::SetPolicy
+            | Method::ManageGrant
+            | Method::ManageSuppression => AuthClass::HumanPrincipal,
         }
     }
 
@@ -374,6 +374,10 @@ mod tests {
         assert_eq!(Method::GetSession.auth(), AuthClass::AnyAuthenticated);
         assert_eq!(Method::SetPolicy.auth(), AuthClass::HumanPrincipal);
         assert_eq!(Method::ManageGrant.auth(), AuthClass::HumanPrincipal);
+        assert_eq!(
+            Method::SetPolicyGeneration.auth(),
+            AuthClass::HumanPrincipal
+        );
         assert_eq!(Method::PairDevice.auth(), AuthClass::LocalPeer);
         assert_eq!(Method::RespondEscalation.auth(), AuthClass::RemotePeer);
         assert!(!Method::SetPolicy.idempotent(), "compare-and-swap");
